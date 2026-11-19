@@ -1,0 +1,39 @@
+# OpenTelemetry Collector (contrib distribution, filelog receiver): read
+# NetMore's events as structured logs. Merge into the collector's
+# config.yaml and replace the debug exporter.
+#
+# The packaged otelcol-contrib runs as the otelcol-contrib user, which
+# cannot read /var/lib/netmore. Grant read access (`netmore doctor` prints
+# the exact commands):
+#   sudo setfacl -m u:otelcol-contrib:rx /var/lib/netmore
+#   sudo setfacl -m u:otelcol-contrib:r /var/lib/netmore/events.jsonl
+#   sudo setfacl -d -m u:otelcol-contrib:r /var/lib/netmore
+receivers:
+  filelog/netmore:
+    include: [/var/lib/netmore/events.jsonl]
+    start_at: end
+    max_log_size: 1MiB
+    operators:
+      - type: json_parser
+        timestamp:
+          parse_from: attributes.time
+          layout_type: gotime
+          layout: "2006-01-02T15:04:05.999999999Z07:00"
+        severity:
+          parse_from: attributes.severity
+          mapping:
+            info: info
+            warn: [low, medium]
+            error: high
+            fatal: critical
+
+exporters:
+  debug: {}
+  # otlphttp:
+  #   endpoint: https://otel.example.com:4318
+
+service:
+  pipelines:
+    logs/netmore:
+      receivers: [filelog/netmore]
+      exporters: [debug]

@@ -1,0 +1,17 @@
+# Google Cloud Ops Agent: send NetMore's events to Cloud Logging as
+# structured JSON. Merge into /etc/google-cloud-ops-agent/config.yaml and
+# restart the agent. It runs as root and can read the file.
+logging:
+  receivers:
+    netmore:
+      type: files
+      include_paths:
+        - /var/lib/netmore/events.jsonl
+  processors:
+    netmore_json:
+      type: parse_json
+  service:
+    pipelines:
+      netmore:
+        receivers: [netmore]
+        processors: [netmore_json]

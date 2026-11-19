@@ -1,0 +1,27 @@
+# Filebeat: ship NetMore's events (/var/lib/netmore/events.jsonl, one JSON
+# object per line) to Elasticsearch or Logstash. Merge this input into
+# /etc/filebeat/filebeat.yml. Elastic Agent: add a "Custom Logs
+# (Filestream)" integration with the same path and an ndjson parser.
+#
+# Filebeat runs as root and can read the file. Event fields: id, time, kind
+# (scan_alert, scan_report, ssh_login, ssh_bruteforce, ssh_probe,
+# ssh_logout, ban, setup_warning), severity, host, source, title, summary,
+# details, origin, actions, scan, ssh.
+filebeat.inputs:
+  - type: filestream
+    id: netmore-events
+    paths:
+      - /var/lib/netmore/events.jsonl
+    # logrotate truncates the file in place (copytruncate); filestream
+    # notices and reads from the start again.
+    parsers:
+      - ndjson:
+          target: netmore
+          add_error_key: true
+    fields:
+      event.module: netmore
+    fields_under_root: true
+    message_max_bytes: 10485760
+
+# output.elasticsearch:
+#   hosts: ["https://elasticsearch.example.com:9200"]

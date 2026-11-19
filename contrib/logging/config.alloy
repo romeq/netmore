@@ -1,0 +1,42 @@
+// Grafana Alloy (Promtail's successor): send NetMore's events to Loki.
+// Add these blocks to /etc/alloy/config.alloy and set the Loki URL.
+//
+// The packaged Alloy runs as the alloy user, which cannot read
+// /var/lib/netmore. Grant read access (`netmore doctor` prints the exact
+// commands):
+//   sudo setfacl -m u:alloy:rx /var/lib/netmore
+//   sudo setfacl -m u:alloy:r /var/lib/netmore/events.jsonl
+//   sudo setfacl -d -m u:alloy:r /var/lib/netmore
+
+local.file_match "netmore" {
+  path_targets = [{"__path__" = "/var/lib/netmore/events.jsonl", "job" = "netmore"}]
+}
+
+loki.source.file "netmore" {
+  targets    = local.file_match.netmore.targets
+  forward_to = [loki.process.netmore.receiver]
+}
+
+loki.process "netmore" {
+  stage.json {
+    expressions = {kind = "kind", severity = "severity", ts = "time"}
+  }
+
+  // Low-cardinality labels only; the source address stays in the line.
+  stage.labels {
+    values = {kind = "", severity = ""}
+  }
+
+  stage.timestamp {
+    source = "ts"
+    format = "RFC3339Nano"
+  }
+
+  forward_to = [loki.write.netmore.receiver]
+}
+
+loki.write "netmore" {
+  endpoint {
+    url = "http://loki.example.com:3100/loki/api/v1/push"
+  }
+}

@@ -1,0 +1,47 @@
+<!--
+  Wazuh manager rules for NetMore events (local_rules.xml). IDs 100700 to
+  100709; change them if they collide with your own rules. NetMore's
+  severity maps to the alert level.
+-->
+<group name="netmore,">
+  <rule id="100700" level="0">
+    <decoded_as>json</decoded_as>
+    <field name="kind" type="pcre2">^(scan_alert|scan_report|ssh_login|ssh_bruteforce|ssh_probe|ssh_logout|ban|setup_warning|test)$</field>
+    <field name="host" type="pcre2">.</field>
+    <description>NetMore event</description>
+  </rule>
+
+  <rule id="100701" level="4">
+    <if_sid>100700</if_sid>
+    <field name="severity">^low$</field>
+    <description>NetMore: $(title)</description>
+  </rule>
+
+  <rule id="100702" level="7">
+    <if_sid>100700</if_sid>
+    <field name="severity">^medium$</field>
+    <description>NetMore: $(title)</description>
+  </rule>
+
+  <rule id="100703" level="10">
+    <if_sid>100700</if_sid>
+    <field name="severity">^high$</field>
+    <description>NetMore: $(title)</description>
+  </rule>
+
+  <rule id="100704" level="12">
+    <if_sid>100700</if_sid>
+    <field name="severity">^critical$</field>
+    <description>NetMore: $(title)</description>
+  </rule>
+
+  <rule id="100705" level="0">
+    <if_sid>100701,100702,100703,100704</if_sid>
+    <field name="kind" type="pcre2">^scan_(alert|report)$</field>
+    <description>NetMore: $(title)</description>
+    <group>recon,attack,</group>
+    <mitre>
+      <id>T1046</id>
+    </mitre>
+  </rule>
+</group>

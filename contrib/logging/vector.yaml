@@ -1,0 +1,33 @@
+# Vector: read NetMore's events and parse them as JSON. Drop it into
+# /etc/vector/ (the packaged unit loads /etc/vector/*.yaml) and point the
+# sink at your destination.
+#
+# The packaged Vector runs as the vector user, which cannot read
+# /var/lib/netmore. Grant read access (`netmore doctor` prints the exact
+# commands):
+#   sudo setfacl -m u:vector:rx /var/lib/netmore
+#   sudo setfacl -m u:vector:r /var/lib/netmore/events.jsonl
+#   sudo setfacl -d -m u:vector:r /var/lib/netmore
+sources:
+  netmore_file:
+    type: file
+    include:
+      - /var/lib/netmore/events.jsonl
+    # Scan reports are a few KB; keep large ones instead of dropping them.
+    max_line_bytes: 1048576
+
+transforms:
+  netmore:
+    type: remap
+    inputs: [netmore_file]
+    source: |
+      . = parse_json!(string!(.message))
+      .timestamp = parse_timestamp(.time, format: "%+") ?? now()
+
+sinks:
+  # Replace with your destination (elasticsearch, loki, splunk_hec_logs, ...).
+  netmore_console:
+    type: console
+    inputs: [netmore]
+    encoding:
+      codec: json

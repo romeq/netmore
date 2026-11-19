@@ -1,0 +1,14 @@
+# Datadog Agent: collect NetMore's events. Save as
+# /etc/datadog-agent/conf.d/netmore.d/conf.yaml and set logs_enabled: true
+# in /etc/datadog-agent/datadog.yaml. Datadog parses JSON lines itself.
+#
+# The agent runs as dd-agent, which cannot read /var/lib/netmore. Grant
+# read access (`netmore doctor` prints the exact commands):
+#   sudo setfacl -m u:dd-agent:rx /var/lib/netmore
+#   sudo setfacl -m u:dd-agent:r /var/lib/netmore/events.jsonl
+#   sudo setfacl -d -m u:dd-agent:r /var/lib/netmore
+logs:
+  - type: file
+    path: /var/lib/netmore/events.jsonl
+    service: netmore
+    source: netmore

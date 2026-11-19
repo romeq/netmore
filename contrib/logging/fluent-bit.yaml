@@ -1,0 +1,27 @@
+# Fluent Bit (YAML configuration, 2.0 and later): tail NetMore's events and
+# parse each line as JSON. Include it from fluent-bit.yaml
+# (includes: [netmore.yaml]) or merge the sections.
+#
+# Fluent Bit runs as root by default and can read the file.
+parsers:
+  - name: netmore_json
+    format: json
+
+pipeline:
+  inputs:
+    - name: tail
+      tag: netmore
+      path: /var/lib/netmore/events.jsonl
+      parser: netmore_json
+      db: /var/lib/fluent-bit/netmore.db
+      # Scan reports are a few KB; allow large ones instead of dropping them.
+      buffer_chunk_size: 64k
+      buffer_max_size: 1M
+      skip_long_lines: on
+      refresh_interval: 5
+
+  outputs:
+    # Replace with your destination (es, loki, splunk, forward, ...).
+    - name: stdout
+      match: netmore
+      format: json_lines
