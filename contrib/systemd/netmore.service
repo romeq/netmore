@@ -5,10 +5,18 @@ After=network-online.target fail2ban.service
 Wants=network-online.target
 
 [Service]
+# NetMore reports READY once capture and log following are up, keeps a status
+# line for `systemctl status`, and feeds the watchdog while its capture loop
+# runs. A hung pipeline is aborted (goroutine dump in the journal) and restarted.
+Type=notify
 ExecStart=/usr/local/bin/netmore run -c /etc/netmore/netmore.yaml
 EnvironmentFile=-/etc/netmore/netmore.env
 Restart=on-failure
 RestartSec=5
+WatchdogSec=2min
+# Time to flush scan reports and deliver pending notifications.
+TimeoutStopSec=30s
+
 StateDirectory=netmore
 LogsDirectory=netmore
 NoNewPrivileges=yes

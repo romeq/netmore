@@ -28,6 +28,7 @@ import (
 	"netmore/internal/origin"
 	"netmore/internal/packet"
 	"netmore/internal/scan"
+	"netmore/internal/sdnotify"
 	"netmore/internal/sshmon"
 )
 
@@ -163,6 +164,8 @@ func cmdRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	path := configFlag(fs)
 	fs.Parse(args)
+	// Before anything starts a child process that could inherit NOTIFY_SOCKET.
+	sd := sdnotify.FromEnv()
 	cfg, err := loadConfig(fs, *path)
 	if err != nil {
 		return err
@@ -237,6 +240,11 @@ func cmdRun(args []string) error {
 
 	var counters capture.Counters
 	var tr *scan.Tracker
+	// The capture loop records its last turn; the systemd watchdog is only
+	// fed while it keeps turning, so a stuck pipeline gets restarted.
+	var heartbeat atomic.Int64
+	heartbeat.Store(time.Now().UnixNano())
+	status := "ssh only"
 	if cfg.Capture.Enabled {
 		ifaces := cfg.Interfaces
 		if len(ifaces) == 0 {
@@ -264,6 +272,7 @@ func cmdRun(args []string) error {
 			}()
 			log.Info("capturing", "interface", name, "bpf", cfg.Capture.BPF)
 		}
+		status = "capturing on " + strings.Join(ifaces, ", ")
 		sc := scanConfig(cfg)
 		sc.LocalOS = localOS()
 		tr = scan.NewTracker(sc, locals.Contains, trusted, eng.Scan)
@@ -272,19 +281,22 @@ func cmdRun(args []string) error {
 			defer workers.Done()
 			tick := time.NewTicker(time.Second)
 			refresh := time.NewTicker(time.Minute)
-			status := time.NewTicker(5 * time.Minute)
+			statusLog := time.NewTicker(5 * time.Minute)
 			defer tick.Stop()
 			defer refresh.Stop()
-			defer status.Stop()
+			defer statusLog.Stop()
 			for {
 				select {
 				case p := <-pkts:
 					tr.Handle(p)
 				case now := <-tick.C:
 					tr.Tick(now)
+					heartbeat.Store(now.UnixNano())
 				case <-refresh.C:
 					locals.refresh()
-				case <-status.C:
+					sd.Status(fmt.Sprintf("%s: %d packets, %d sessions, %d dropped", status,
+						counters.Packets.Load(), tr.Sessions(), counters.Dropped.Load()))
+				case <-statusLog.C:
 					var kdrop int
 					for _, l := range lives {
 						_, d := l.Stats()
@@ -310,8 +322,19 @@ func cmdRun(args []string) error {
 		banVia = bans.Names()
 	}
 	log.Info("netmore running", "version", version, "host", cfg.Hostname, "notifiers", len(routes), "ban", strings.Join(banVia, ", "))
+	if err := sd.Ready(status); err != nil {
+		log.Warn("systemd notification failed", "err", err)
+	}
+	if wd := sd.WatchdogInterval(); wd > 0 {
+		log.Info("systemd watchdog enabled", "interval", wd)
+		capturing := cfg.Capture.Enabled
+		go sd.Watchdog(ctx, func() bool {
+			return !capturing || time.Since(time.Unix(0, heartbeat.Load())) < max(wd/2, 3*time.Second)
+		})
+	}
 	<-ctx.Done()
 	log.Info("shutting down")
+	sd.Stopping()
 	workers.Wait()
 	stopEngine()
 	<-engDone
