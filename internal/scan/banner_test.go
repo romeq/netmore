@@ -321,3 +321,21 @@ func TestPlainUDPScanHasNoVersionColumn(t *testing.T) {
 		t.Errorf("plain -sU output has a VERSION column:\n%s", r.Output)
 	}
 }
+
+// The parsers run on bytes an attacker can choose; they must never panic.
+func FuzzParseBanner(f *testing.F) {
+	for _, seed := range [][]byte{
+		[]byte("SSH-2.0-x\r\n"), []byte("HTTP/1.1 200 OK\r\nServer: a/1\r\n\r\n"), []byte("220 (vsFTPd 3.0.5)\r\n"),
+		[]byte("\xff\xfa\x18"), []byte("\x03\x00\x00\x13\x0e\xd0\x00\x00\x12\x34\x00\x02\x1f\x08\x00\x02\x00\x00\x00"),
+		pgError("SFATAL", "C0A000", "Mx"), mongoReply(map[string]string{"version": "7"}), amqpStart("product", "R"),
+		dnsVersionReply("9.18"), serverHello(0x0303, cat(be16b(0x002b), be16b(2), be16b(0x0304))),
+		snmpV1Response("public", "x"), {0x16, 0x03, 0x03, 0, 0, 0x02},
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, b []byte) {
+		_ = parseBanner(b)
+		_ = parseUDPBanner(123, b)
+		_ = parseUDPBanner(161, b)
+	})
+}
