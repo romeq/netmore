@@ -587,6 +587,8 @@ func (t *Tracker) handleUDP(p *packet.Packet) {
 			f.sess.osAnswered(f.osName)
 		case flowProbe:
 			f.rec.respond(RespUDP, "udp-response", 0)
+			port := f.key.b.Port()
+			f.tg.service(portKey{packet.ProtoUDP, port}, parseUDPBanner(port, p.Payload))
 		}
 		return
 	}

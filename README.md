@@ -80,13 +80,31 @@ scans still add up.
 | IP protocol `-sO` | non-TCP/UDP/ICMP protocols to the host | open / closed / open\|filtered |
 | Host discovery `-sn -PE -PP -PM -PS443 -PA80` | ICMP echo (empty payload) / timestamp / netmask, SYN 443 + ACK 80 next to them | host up / down |
 | OS detection `-O` | the 16-probe set: SEQ1–6 (TSval 0xFFFFFFFF, windows 1/63/4/4/16/512), ECN (win 3, urg 0xF7F5), T2–T7, IE1/IE2 (ICMP code 9), U1 (300 × `C`) | probes answered; whether a fingerprint was obtainable; this host's OS as exposed |
-| Version detection `-sV` | nmap service probes (`GET / HTTP/1.0`, `HTTPOptions`, `GenericLines`, the `nice ports,/Trinity.txt.bak` 404 probe, `SIPOptions`, `mstshash=nmap`, RPC/X11/LPD probes), and repeat connections to found ports (NULL-probe banner grabs) | VERSION column from the banners this host sent (SSH, HTTP `Server:`, FTP/SMTP/POP3/IMAP greetings, MySQL/MariaDB handshake, VNC, Redis, TLS) |
+| Version detection `-sV` | nmap service probes (`GET / HTTP/1.0`, `HTTPOptions`, `GenericLines`, the `nice ports,/Trinity.txt.bak` 404 probe, `SIPOptions`, `mstshash=nmap`, RPC/X11/LPD probes), and repeat connections to found ports (NULL-probe banner grabs) | VERSION column from what this host sent back – see [Service versions](#service-versions) |
 | NSE `-sC` / `--script` | `Nmap Scripting Engine` User-Agent, `nmaplowercheck`, `SSH-…-Nmap-…` client idents, default-script paths (`/robots.txt`, `OPTIONS`, `PROPFIND`, `/.git/HEAD`). Version-category scripts run by plain `-sV` (`/HNAP1`, `/evox/about`, `POST /sdk`) are not mistaken for `-sC` | HTTP requests and SSH client strings listed |
 | Timing `-T0`…`-T2` | median gap between probes (5 min / 15 s / 0.4 s) | `-T3`/`-T4`/`-T5` reported as a probe rate |
 | Port selection | contiguous ranges → `-p a-b`, 65 535 → `-p-`, ~1000 non-contiguous → default top ports, ~100 → `-F` | |
 | Decoys `-D` / distributed scans | several sources sending the same probe order at the same moment | listed; note that spoofed sources may be innocent |
 | Other tools | ZMap (IP ID 54321), option-less raw SYN (masscan-like), OS-socket scanners | `Tool:` line |
 | Scanner origin | TTL of the scanner's *kernel* packets (nmap randomises raw-packet TTLs, so those are never used for distance), MAC on the local segment, rDNS, GeoIP/ASN | `Source:` line |
+
+### Service versions
+
+When a scan includes version detection, the VERSION column is filled from this host's
+own answers – what the scanner received, parsed without contacting anything:
+
+| Area | Services and what is read |
+|---|---|
+| Remote access | SSH ident; Telnet (negotiation stripped, first banner line); RDP (negotiated security: standard RDP, TLS, CredSSP/NLA, or "server requires NLA"); VNC protocol; X11 (open / access denied) |
+| Web and VoIP | HTTP, RTSP and SIP `Server:` / `User-Agent:`, including UPnP `OS/x UPnP/1.0 product/y` strings |
+| Mail and files | product and version from FTP, SMTP, POP3 and IMAP greetings: vsftpd, ProFTPD, Pure-FTPd, FileZilla, Microsoft FTP, Postfix, Exim, Sendmail, Exchange, OpenSMTPD, Dovecot, Courier, Cyrus, Zimbra; SMB1/SMB2 negotiate (dialect, "SMBv1 enabled") |
+| Databases and caches | MySQL/MariaDB handshake; PostgreSQL startup error (protocol range); MongoDB reply (`version`); Redis/Valkey `INFO` (version, cluster mode) and auth errors; Memcached `version`/`stats` |
+| Messaging | AMQP protocol header and `Connection.Start` (e.g. RabbitMQ and version); MQTT `CONNACK` (accepted / not authorized); XMPP stream (domain); IRC server notices |
+| Infrastructure | DNS `version.bind` (BIND, dnsmasq, Unbound, Knot, PowerDNS, NSD) over TCP and UDP; LDAP responses (Active Directory recognised); TLS ServerHello version (1.0–1.3, via `supported_versions`) or alert |
+| UDP | NTP (version, stratum; `ntpd` version from mode 6 replies); SNMP v1/v2c (community that worked, first returned value – nmap asks for `sysName`); SNMPv3 engine ID vendor (net-snmp, Cisco, Juniper, MikroTik, …); SSDP `SERVER:`; SIP |
+
+If several answers reach one port, the most revealing one is kept (an `INFO` reply beats an
+earlier `NOAUTH` error).
 
 SSH monitoring parses sshd messages from `/var/log/auth.log`, `/var/log/secure`, journald
 (`sshd`, `sshd-session`, `sshd-auth`), RFC 3164 and RFC 3339 syslog, busybox syslog and
@@ -310,6 +328,9 @@ and NetMore's report showed the same, delivered to a local ntfy server.
 - Fragmented probes (`-f`), SCTP scans (`-sY`/`-sZ`) and nmap's IPv6 OS-detection probe
   set are not specifically recognised (IPv6 port scans are).
 - `-T3`, `-T4` and `-T5` overlap; they are reported as a probe rate.
+- Plain `-sU` already sends nmap's protocol payloads (NTP, SNMP, DNS `version.bind`), so
+  UDP traffic alone cannot reveal `-sV`. UDP versions are shown when the same scan also ran
+  TCP version detection; a UDP-only `-sU -sV` is reported without the VERSION column.
 - Latency is the scanner's kernel turnaround measured at this host, usually lower than the
   RTT nmap prints.
 - A ban is only as fast as fail2ban: very fast scans (`-T4` SYN sweeps) usually finish
