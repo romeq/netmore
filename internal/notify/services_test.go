@@ -1,0 +1,372 @@
+package notify
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"netmore/internal/event"
+)
+
+// serveWith routes the package HTTP client into h.
+func serveWith(t *testing.T, h http.HandlerFunc) string {
+	prev := httpClient
+	httpClient = &http.Client{Transport: handlerTransport{h}}
+	t.Cleanup(func() { httpClient = prev })
+	return "http://notify.test"
+}
+
+func build(t *testing.T, c TargetConfig) Notifier {
+	t.Helper()
+	r, err := Build(c, event.Info)
+	if err != nil {
+		t.Fatalf("%s: %v", c.Type, err)
+	}
+	return r.Notifier
+}
+
+func sendSample(t *testing.T, n Notifier) {
+	t.Helper()
+	if err := n.Send(context.Background(), MessageOf(sample())); err != nil {
+		t.Fatalf("%s: %v", n.Name(), err)
+	}
+}
+
+func jsonBody(t *testing.T, s string) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal([]byte(s), &m); err != nil {
+		t.Fatalf("body is not JSON: %v: %q", err, s)
+	}
+	return m
+}
+
+func formBody(t *testing.T, s string) url.Values {
+	t.Helper()
+	v, err := url.ParseQuery(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func TestPushover(t *testing.T) {
+	var c capture
+	srv := c.server(t)
+	sendSample(t, build(t, TargetConfig{Type: "pushover", URL: srv.URL, Token: "app", UserKey: "usr", Device: "phone"}))
+	if c.reqs[0].URL.Path != "/1/messages.json" || c.reqs[0].Header.Get("Content-Type") != "application/x-www-form-urlencoded" {
+		t.Errorf("path %s, type %s", c.reqs[0].URL.Path, c.reqs[0].Header.Get("Content-Type"))
+	}
+	f := formBody(t, c.body[0])
+	if f.Get("token") != "app" || f.Get("user") != "usr" || f.Get("device") != "phone" || f.Get("priority") != "0" || f.Get("monospace") != "1" {
+		t.Errorf("form %v", f)
+	}
+	if msg := f.Get("message"); len(msg) > 1024 || !strings.Contains(msg, "Actions: banned") || !strings.Contains(msg, "Nmap scan report") {
+		t.Errorf("message len %d: %q", len(msg), msg)
+	}
+}
+
+func TestPushbulletAndSignal(t *testing.T) {
+	var c capture
+	srv := c.server(t)
+	sendSample(t, build(t, TargetConfig{Type: "pushbullet", URL: srv.URL, Token: "o.abc", Channel: "alerts"}))
+	sendSample(t, build(t, TargetConfig{Type: "signal", URL: srv.URL, From: "+15550001", To: []string{"+15550002", "group.abc"}}))
+
+	if c.reqs[0].URL.Path != "/v2/pushes" || c.reqs[0].Header.Get("Access-Token") != "o.abc" {
+		t.Errorf("pushbullet %s %v", c.reqs[0].URL.Path, c.reqs[0].Header)
+	}
+	pb := jsonBody(t, c.body[0])
+	if pb["type"] != "note" || pb["channel_tag"] != "alerts" || !strings.HasPrefix(pb["title"].(string), "[HIGH]") {
+		t.Errorf("pushbullet %v", pb)
+	}
+
+	if c.reqs[1].URL.Path != "/v2/send" {
+		t.Errorf("signal path %s", c.reqs[1].URL.Path)
+	}
+	sg := jsonBody(t, c.body[1])
+	msg, _ := sg["message"].(string)
+	if sg["number"] != "+15550001" || len(sg["recipients"].([]any)) != 2 || len(msg) > 2000 || !strings.HasPrefix(msg, "[HIGH] Scan from") {
+		t.Errorf("signal %v", sg)
+	}
+}
+
+func TestMatrixResolvesAliasOnceAndRetriesIdempotently(t *testing.T) {
+	var mu sync.Mutex
+	var lookups int
+	var puts []string
+	var bodies []map[string]any
+	srv := serveWith(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Header.Get("Authorization") != "Bearer syt_x" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.EscapedPath() == "/_matrix/client/v3/directory/room/%23ops:example.org":
+			lookups++
+			_, _ = io.WriteString(w, `{"room_id":"!abc:example.org","servers":["example.org"]}`)
+		case r.Method == http.MethodPut:
+			puts = append(puts, r.URL.EscapedPath())
+			var m map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&m)
+			bodies = append(bodies, m)
+			_, _ = io.WriteString(w, `{"event_id":"$1"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	n := build(t, TargetConfig{Type: "matrix", URL: srv + "/", Token: "syt_x", Room: "#ops:example.org", Name: "ops room"})
+	e := sample()
+	e.ID, e.Time = "evt1", time.Unix(1700000000, 0)
+	m := MessageOf(e)
+	for range 2 {
+		if err := n.Send(context.Background(), m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if lookups != 1 || len(puts) != 2 {
+		t.Fatalf("lookups=%d puts=%v", lookups, puts)
+	}
+	if !strings.HasPrefix(puts[0], "/_matrix/client/v3/rooms/%21abc:example.org/send/m.room.message/netmore-ops%20room-evt1-") || puts[0] != puts[1] {
+		t.Errorf("puts %v (a retry of one event must reuse its transaction id)", puts)
+	}
+	b := bodies[0]
+	if b["msgtype"] != "m.text" || b["format"] != "org.matrix.custom.html" || !strings.Contains(b["formatted_body"].(string), "<pre><code>Nmap scan report") {
+		t.Errorf("body %v", b)
+	}
+	if raw, _ := json.Marshal(b); len(raw) > 65536 {
+		t.Errorf("event is %d bytes", len(raw))
+	}
+}
+
+func TestTeamsAdaptiveCard(t *testing.T) {
+	var c capture
+	srv := c.server(t)
+	sendSample(t, build(t, TargetConfig{Type: "msteams", URL: srv.URL}))
+	if len(c.body[0]) > 28000 {
+		t.Errorf("card is %d bytes, over the Teams webhook limit", len(c.body[0]))
+	}
+	var msg struct {
+		Type        string `json:"type"`
+		Attachments []struct {
+			ContentType string `json:"contentType"`
+			Content     struct {
+				Type string `json:"type"`
+				Body []struct {
+					Type  string `json:"type"`
+					Text  string `json:"text"`
+					Color string `json:"color"`
+					Items []struct {
+						Text     string `json:"text"`
+						FontType string `json:"fontType"`
+					} `json:"items"`
+				} `json:"body"`
+			} `json:"content"`
+		} `json:"attachments"`
+	}
+	if err := json.Unmarshal([]byte(c.body[0]), &msg); err != nil {
+		t.Fatal(err)
+	}
+	if msg.Type != "message" || len(msg.Attachments) != 1 || msg.Attachments[0].ContentType != "application/vnd.microsoft.card.adaptive" {
+		t.Fatalf("%+v", msg)
+	}
+	body := msg.Attachments[0].Content.Body
+	if body[0].Color != "Attention" || !strings.HasPrefix(body[0].Text, "[HIGH]") {
+		t.Errorf("title block %+v", body[0])
+	}
+	details := body[len(body)-1].Items
+	if len(details) != teamsDetailLines || details[0].Text != "Nmap scan report for 10.0.0.5" || details[0].FontType != "Monospace" || details[len(details)-1].Text != "…(truncated)" {
+		t.Errorf("%d detail lines, first %+v, last %+v", len(details), details[0], details[len(details)-1])
+	}
+}
+
+func TestChatWebhooks(t *testing.T) {
+	var c capture
+	srv := c.server(t)
+	for _, tc := range []TargetConfig{
+		{Type: "mattermost", URL: srv.URL, Channel: "town-square"},
+		{Type: "rocketchat", URL: srv.URL},
+		{Type: "googlechat", URL: srv.URL},
+	} {
+		sendSample(t, build(t, tc))
+	}
+	for i, want := range []struct {
+		prefix, channel string
+		limit           int
+	}{{"**[HIGH]", "town-square", 16000}, {"*[HIGH]", "", 4900}, {"*[HIGH]", "", 4000}} {
+		m := jsonBody(t, c.body[i])
+		text, _ := m["text"].(string)
+		ch, _ := m["channel"].(string)
+		if !strings.HasPrefix(text, want.prefix) || ch != want.channel || len(text) > want.limit || !strings.HasSuffix(text, "```") {
+			t.Errorf("request %d: channel %q len %d prefix %q", i, ch, len(text), text[:min(10, len(text))])
+		}
+	}
+}
+
+func TestZulip(t *testing.T) {
+	var c capture
+	srv := c.server(t)
+	sendSample(t, build(t, TargetConfig{Type: "zulip", URL: srv.URL, Username: "bot@zulip.example", Token: "k", Channel: "security"}))
+	sendSample(t, build(t, TargetConfig{Type: "zulip", URL: srv.URL, Username: "bot@zulip.example", Token: "k", To: []string{"ops@example.com"}}))
+	if c.reqs[0].URL.Path != "/api/v1/messages" {
+		t.Errorf("path %s", c.reqs[0].URL.Path)
+	}
+	if u, p, ok := c.reqs[0].BasicAuth(); !ok || u != "bot@zulip.example" || p != "k" {
+		t.Errorf("auth %q %q", u, p)
+	}
+	stream, dm := formBody(t, c.body[0]), formBody(t, c.body[1])
+	if stream.Get("type") != "stream" || stream.Get("to") != "security" || stream.Get("topic") != "netmore" || len(stream.Get("content")) > 10000 {
+		t.Errorf("stream %v", stream)
+	}
+	if dm.Get("type") != "private" || dm.Get("to") != `["ops@example.com"]` {
+		t.Errorf("dm %v", dm)
+	}
+}
+
+func TestIncidentToolsGroupScanAlertAndReport(t *testing.T) {
+	var c capture
+	srv := c.server(t)
+	pd := build(t, TargetConfig{Type: "pagerduty", URL: srv.URL, RoutingKey: "R0UT1NG"})
+	og := build(t, TargetConfig{Type: "opsgenie", URL: srv.URL, Token: "gk"})
+	alert := sample()
+	alert.Kind, alert.Host, alert.ID, alert.Time = event.ScanAlert, "web1", "a1", time.Unix(1700000000, 0)
+	report := *alert
+	report.Kind, report.ID = event.ScanReport, "r1"
+	for _, n := range []Notifier{pd, og} {
+		for _, e := range []*event.Event{alert, &report} {
+			if err := n.Send(context.Background(), MessageOf(e)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	p1, p2 := jsonBody(t, c.body[0]), jsonBody(t, c.body[1])
+	if c.reqs[0].URL.Path != "/v2/enqueue" || p1["routing_key"] != "R0UT1NG" || p1["event_action"] != "trigger" {
+		t.Errorf("pagerduty %s %v", c.reqs[0].URL.Path, p1)
+	}
+	if p1["dedup_key"] != "netmore/web1/scan/198.51.100.23" || p1["dedup_key"] != p2["dedup_key"] {
+		t.Errorf("dedup keys %v / %v", p1["dedup_key"], p2["dedup_key"])
+	}
+	pl := p1["payload"].(map[string]any)
+	cd := pl["custom_details"].(map[string]any)
+	if pl["severity"] != "error" || pl["source"] != "web1" || pl["timestamp"] != "2023-11-14T22:13:20Z" || cd["source_address"] != "198.51.100.23" || !strings.HasPrefix(cd["reconstruction"].(string), "Nmap scan report") {
+		t.Errorf("pagerduty payload %v", pl)
+	}
+
+	o1, o2 := jsonBody(t, c.body[2]), jsonBody(t, c.body[3])
+	if c.reqs[2].URL.Path != "/v2/alerts" || c.reqs[2].Header.Get("Authorization") != "GenieKey gk" {
+		t.Errorf("opsgenie %s %v", c.reqs[2].URL.Path, c.reqs[2].Header)
+	}
+	if o1["priority"] != "P2" || len(o1["message"].(string)) > 130 || o1["alias"] != o2["alias"] || o1["entity"] != "web1" {
+		t.Errorf("opsgenie %v", o1)
+	}
+
+	// Test notifications must never be swallowed by deduplication.
+	t1 := &event.Event{ID: "test", Kind: event.Test, Host: "web1", Time: time.Unix(1, 0)}
+	t2 := &event.Event{ID: "test", Kind: event.Test, Host: "web1", Time: time.Unix(2, 0)}
+	if incidentKey(MessageOf(t1)) == incidentKey(MessageOf(t2)) {
+		t.Error("two test notifications share an incident key")
+	}
+}
+
+func TestApprise(t *testing.T) {
+	var c capture
+	srv := c.server(t)
+	sendSample(t, build(t, TargetConfig{Type: "apprise", URL: srv.URL, Key: "netmore", Tag: "admins"}))
+	sendSample(t, build(t, TargetConfig{Type: "apprise", URL: srv.URL, URLs: []string{"mailto://u:p@example.com", "tgram://bot/chat"}, Markdown: new(true)}))
+	if c.reqs[0].URL.Path != "/notify/netmore" || c.reqs[1].URL.Path != "/notify/" {
+		t.Errorf("paths %s %s", c.reqs[0].URL.Path, c.reqs[1].URL.Path)
+	}
+	a, b := jsonBody(t, c.body[0]), jsonBody(t, c.body[1])
+	if a["type"] != "failure" || a["tag"] != "admins" || a["format"] != "text" || a["urls"] != nil {
+		t.Errorf("stateful %v", a)
+	}
+	if b["urls"] != "mailto://u:p@example.com,tgram://bot/chat" || b["format"] != "markdown" || !strings.HasSuffix(b["body"].(string), "```") {
+		t.Errorf("stateless %v", b)
+	}
+}
+
+func TestCommand(t *testing.T) {
+	dir := t.TempDir()
+	script := `cat > "$1/in.json"; printf '%s|%s|%s' "$NETMORE_SEVERITY" "$NETMORE_KIND" "$NETMORE_SOURCE" > "$1/env"`
+	n := build(t, TargetConfig{Type: "exec", Command: []string{"sh", "-c", script, "sh", dir}})
+	sendSample(t, n)
+	in, err := os.ReadFile(filepath.Join(dir, "in.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got webhookPayload
+	if err := json.Unmarshal(in, &got); err != nil || got.Severity != "high" || got.Event == nil || got.Event.Source != "198.51.100.23" {
+		t.Errorf("stdin %v %+v", err, got)
+	}
+	if env, _ := os.ReadFile(filepath.Join(dir, "env")); string(env) != "high|scan_report|198.51.100.23" {
+		t.Errorf("env %q", env)
+	}
+
+	fail := build(t, TargetConfig{Type: "command", Command: []string{"sh", "-c", "echo boom >&2; exit 3"}})
+	err = fail.Send(context.Background(), MessageOf(sample()))
+	if err == nil || !strings.Contains(err.Error(), "exit status 3") || !strings.Contains(err.Error(), "boom") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestErrorsDoNotLeakURLSecrets(t *testing.T) {
+	serveWith(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "nope", http.StatusUnauthorized)
+	})
+	for _, c := range []TargetConfig{
+		{Type: "telegram", Token: "123:SECRETTOKEN", ChatID: "1"},
+		{Type: "apprise", URL: "http://apprise.test", Key: "SECRETTOKEN"},
+	} {
+		err := build(t, c).Send(context.Background(), MessageOf(sample()))
+		if err == nil || strings.Contains(err.Error(), "SECRETTOKEN") || !strings.Contains(err.Error(), "HTTP 401") {
+			t.Errorf("%s: %v", c.Type, err)
+		}
+	}
+}
+
+func TestBuildNewTypes(t *testing.T) {
+	bad := []TargetConfig{
+		{Type: "pushover", Token: "t"},
+		{Type: "pushbullet"},
+		{Type: "signal", URL: "http://s", From: "+1"},
+		{Type: "matrix", URL: "http://m", Token: "t"},
+		{Type: "matrix", URL: "http://m", Token: "t", Room: "ops"},
+		{Type: "teams"},
+		{Type: "mattermost"},
+		{Type: "rocketchat"},
+		{Type: "googlechat"},
+		{Type: "zulip", URL: "http://z", Username: "b", Token: "k"},
+		{Type: "pagerduty"},
+		{Type: "opsgenie"},
+		{Type: "apprise", URL: "http://a"},
+		{Type: "apprise", URL: "http://a", Key: "k", URLs: []string{"x://"}},
+		{Type: "command"},
+	}
+	for _, c := range bad {
+		if _, err := Build(c, event.Info); err == nil {
+			t.Errorf("expected error for %+v", c)
+		} else if !strings.HasPrefix(err.Error(), c.Type+": ") {
+			t.Errorf("error %q does not name the type", err)
+		}
+	}
+	_, err := Build(TargetConfig{Type: "carrier-pigeon"}, event.Info)
+	if err == nil || !strings.Contains(err.Error(), "pushover") {
+		t.Errorf("unknown-type error should list the valid types: %v", err)
+	}
+	for alias, want := range map[string]string{"MSTeams": "teams", "rocket.chat": "rocketchat", "google_chat": "googlechat", "smtp": "email", "exec": "command"} {
+		c := TargetConfig{Type: alias, URL: "http://x", SMTPHost: "h", From: "f", To: []string{"t"}, Command: []string{"true"}}
+		if r, err := Build(c, event.Info); err != nil || r.Notifier.Name() != want {
+			t.Errorf("%s: %v (name %v)", alias, err, r.Notifier)
+		}
+	}
+}

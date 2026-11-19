@@ -72,3 +72,34 @@ func TestNtfyFromEnvironment(t *testing.T) {
 		t.Fatalf("targets %+v", c.Notify.Targets)
 	}
 }
+
+func TestLoadAllNotifierTypes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "notify.yaml")
+	err := os.WriteFile(path, []byte(`
+notify:
+  targets:
+    - {type: pushover, token: app, user_key: usr, device: phone}
+    - {type: pushbullet, token: o.x, channel: alerts}
+    - {type: signal, url: "http://signal:8080", from: "+15550001", to: ["+15550002"]}
+    - {type: matrix, url: "https://matrix.example.org", token: syt, room: "#ops:example.org"}
+    - {type: teams, url: "https://example.webhook.office.com/x"}
+    - {type: mattermost, url: "https://mm.example.com/hooks/x", channel: security}
+    - {type: rocketchat, url: "https://rc.example.com/hooks/x"}
+    - {type: googlechat, url: "https://chat.googleapis.com/v1/spaces/x/messages?key=k"}
+    - {type: zulip, url: "https://zulip.example.com", username: bot@example.com, token: k, channel: security, topic: scans}
+    - {type: pagerduty, routing_key: R0UT1NG, min_severity: high}
+    - {type: opsgenie, token: gk, url: "https://api.eu.opsgenie.com"}
+    - {type: apprise, url: "http://apprise:8000", urls: ["mailto://u:p@example.com"], tag: admins}
+    - {type: command, command: [/usr/local/bin/alert, --json], kinds: [ssh_login]}
+`), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Notify.Targets) != 13 || c.Notify.Targets[0].UserKey != "usr" || c.Notify.Targets[12].Command[1] != "--json" {
+		t.Errorf("targets %+v", c.Notify.Targets)
+	}
+}

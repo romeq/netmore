@@ -223,6 +223,23 @@ notify:
 | `telegram` | `token`, `chat_id` | HTML message with `<pre>` block |
 | `gotify` | `url`, `token` | Markdown display extra |
 | `email` | `smtp_host`, `from`, `to` | port 587 STARTTLS by default, 465 implicit TLS, `username`/`password` |
+| `pushover` | `token` (application), `user_key` | priority 1 for critical, −1 below medium; monospace when a reconstruction is attached; optional `device` |
+| `pushbullet` | `token` (access token) | note push; optional `device` (device iden) or `channel` (channel tag) |
+| `signal` | `url`, `from`, `to` | through a [signal-cli-rest-api](https://github.com/bbernhard/signal-cli-rest-api) server; `to` takes numbers and `group.…` IDs |
+| `matrix` | `url` (homeserver), `token` (access token), `room` | room ID (`!id:server`) or alias (`#name:server`, resolved once); HTML message with `<pre>` block |
+| `teams` | `url` | Microsoft Teams Workflows webhook; Adaptive Card coloured by severity, reconstruction in monospace |
+| `mattermost` | `url` | incoming webhook; optional `channel` override |
+| `rocketchat` | `url` | incoming webhook; optional `channel` override |
+| `googlechat` | `url` | space webhook (the full URL including `key` and `token`) |
+| `zulip` | `url`, `username` (bot email), `token` (API key), `channel` or `to` | channel message under `topic` (default `netmore`), or a direct message to the `to` addresses |
+| `pagerduty` | `routing_key` | Events API v2; severity critical/error/warning/info; one `dedup_key` per (host, scan, source), so a scan's alert and report land in one incident |
+| `opsgenie` | `token` (API key) | priority P1–P5 from severity, same grouping via `alias`; `url: https://api.eu.opsgenie.com` for the EU region |
+| `apprise` | `url`, and `key` or `urls` | an [Apprise API](https://github.com/caronc/apprise-api) server, which reaches 100+ further services; `key` uses its stored configuration, `urls` is stateless; optional `tag`, `markdown: true` |
+| `command` | `command` | runs a program (no shell) with the `webhook` JSON on stdin and `NETMORE_TITLE`, `NETMORE_MESSAGE`, `NETMORE_DETAILS`, `NETMORE_SEVERITY`, `NETMORE_KIND`, `NETMORE_SOURCE`, `NETMORE_HOST`, `NETMORE_EVENT_ID` in the environment; a non-zero exit is a failed delivery |
+
+Aliases: `smtp` = `email`, `msteams` = `teams`, `rocket.chat` = `rocketchat`, `google_chat` /
+`gchat` = `googlechat`, `exec` = `command`. `url` also overrides the API endpoint of the
+hosted services (Pushover, Pushbullet, Telegram, PagerDuty, Opsgenie), e.g. for a proxy.
 
 Every message carries the title, the summary (source/origin, tool, equivalent command,
 exposed ports, actions taken) and, for scans, the nmap-style reconstruction, truncated to
@@ -307,7 +324,7 @@ internal/capture    libpcap live capture, pure-Go pcap/pcapng reader, decoder
 internal/scan       probe classification, nmap signatures, sessions, report and rendering
 internal/sshmon     sshd log parsing, brute-force tracking, file/journald followers
 internal/engine     correlation, severity, bans, enrichment, storage, notification
-internal/notify     dispatcher and ntfy/webhook/Slack/Discord/Telegram/Gotify/email
+internal/notify     dispatcher and notifiers (ntfy, chat, push, incident tools, Apprise, command)
 internal/jail       fail2ban integration
 internal/origin     reverse DNS and MaxMind GeoIP/ASN lookup
 internal/event      event model and JSONL store

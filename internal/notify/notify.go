@@ -2,10 +2,11 @@ package notify
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -47,6 +48,23 @@ type TargetConfig struct {
 	From        string            `yaml:"from"`
 	To          []string          `yaml:"to"`
 	StartTLS    *bool             `yaml:"starttls"`
+	UserKey     string            `yaml:"user_key"`    // pushover
+	Device      string            `yaml:"device"`      // pushover, pushbullet
+	Room        string            `yaml:"room"`        // matrix
+	Channel     string            `yaml:"channel"`     // mattermost, rocketchat, zulip, pushbullet
+	RoutingKey  string            `yaml:"routing_key"` // pagerduty
+	Key         string            `yaml:"key"`         // apprise
+	URLs        []string          `yaml:"urls"`        // apprise
+	Tag         string            `yaml:"tag"`         // apprise
+	Command     []string          `yaml:"command"`     // command
+}
+
+// markdown reports the target's markdown setting, or def when unset.
+func (c TargetConfig) markdown(def bool) bool {
+	if c.Markdown == nil {
+		return def
+	}
+	return *c.Markdown
 }
 
 type Route struct {
@@ -67,78 +85,67 @@ func (r Route) accepts(e *event.Event) bool {
 
 var httpClient = &http.Client{Timeout: 15 * time.Second}
 
+// builder validates a target's settings and creates its notifier.
+type builder func(c TargetConfig, name string) (Notifier, error)
+
+var builders = map[string]builder{
+	"ntfy":       buildNtfy,
+	"webhook":    buildWebhook,
+	"slack":      buildSlack,
+	"discord":    buildDiscord,
+	"telegram":   buildTelegram,
+	"gotify":     buildGotify,
+	"email":      buildEmail,
+	"pushover":   buildPushover,
+	"pushbullet": buildPushbullet,
+	"signal":     buildSignal,
+	"matrix":     buildMatrix,
+	"teams":      buildTeams,
+	"mattermost": buildMattermost,
+	"rocketchat": buildRocketChat,
+	"googlechat": buildGoogleChat,
+	"zulip":      buildZulip,
+	"pagerduty":  buildPagerDuty,
+	"opsgenie":   buildOpsgenie,
+	"apprise":    buildApprise,
+	"command":    buildCommand,
+}
+
+var aliases = map[string]string{
+	"smtp":        "email",
+	"msteams":     "teams",
+	"rocket.chat": "rocketchat",
+	"google_chat": "googlechat",
+	"gchat":       "googlechat",
+	"exec":        "command",
+}
+
+// Types lists the notifier types Build accepts, without aliases.
+func Types() []string {
+	return slices.Sorted(maps.Keys(builders))
+}
+
 // Build creates a notifier from its config. defaultMin applies when the
 // target does not set min_severity.
 func Build(c TargetConfig, defaultMin event.Severity) (Route, error) {
-	typ := strings.ToLower(c.Type)
+	typ := strings.ToLower(strings.TrimSpace(c.Type))
 	if typ == "" {
 		typ = "ntfy"
+	}
+	if a, ok := aliases[typ]; ok {
+		typ = a
 	}
 	name := c.Name
 	if name == "" {
 		name = typ
 	}
-	md := func(def bool) bool {
-		if c.Markdown == nil {
-			return def
-		}
-		return *c.Markdown
+	build, ok := builders[typ]
+	if !ok {
+		return Route{}, fmt.Errorf("unknown notifier type %q (want one of %s)", c.Type, strings.Join(Types(), ", "))
 	}
-	var n Notifier
-	switch typ {
-	case "ntfy":
-		if c.Topic == "" {
-			return Route{}, errors.New("ntfy: topic is required")
-		}
-		url := c.URL
-		if url == "" {
-			url = "https://ntfy.sh"
-		}
-		n = &Ntfy{name: name, URL: url, Topic: c.Topic, Token: c.Token, User: c.Username, Pass: c.Password, Markdown: md(true), Click: c.Click, client: httpClient}
-	case "webhook":
-		if c.URL == "" {
-			return Route{}, errors.New("webhook: url is required")
-		}
-		n = &Webhook{name: name, URL: c.URL, Headers: c.Headers, client: httpClient}
-	case "slack":
-		if c.URL == "" {
-			return Route{}, errors.New("slack: url (incoming webhook) is required")
-		}
-		n = &Slack{name: name, URL: c.URL, client: httpClient}
-	case "discord":
-		if c.URL == "" {
-			return Route{}, errors.New("discord: url (webhook) is required")
-		}
-		n = &Discord{name: name, URL: c.URL, client: httpClient}
-	case "telegram":
-		if c.Token == "" || c.ChatID == "" {
-			return Route{}, errors.New("telegram: token and chat_id are required")
-		}
-		api := c.URL
-		if api == "" {
-			api = "https://api.telegram.org"
-		}
-		n = &Telegram{name: name, API: api, Token: c.Token, ChatID: c.ChatID, client: httpClient}
-	case "gotify":
-		if c.URL == "" || c.Token == "" {
-			return Route{}, errors.New("gotify: url and token are required")
-		}
-		n = &Gotify{name: name, URL: c.URL, Token: c.Token, Markdown: md(true), client: httpClient}
-	case "email", "smtp":
-		if c.SMTPHost == "" || c.From == "" || len(c.To) == 0 {
-			return Route{}, errors.New("email: smtp_host, from and to are required")
-		}
-		port := c.SMTPPort
-		if port == 0 {
-			port = 587
-		}
-		starttls := true
-		if c.StartTLS != nil {
-			starttls = *c.StartTLS
-		}
-		n = &Email{name: name, Host: c.SMTPHost, Port: port, User: c.Username, Pass: c.Password, From: c.From, To: c.To, StartTLS: starttls}
-	default:
-		return Route{}, fmt.Errorf("unknown notifier type %q", c.Type)
+	n, err := build(c, name)
+	if err != nil {
+		return Route{}, fmt.Errorf("%s: %w", typ, err)
 	}
 	r := Route{Notifier: n, MinSeverity: defaultMin}
 	if c.MinSeverity != "" {
@@ -295,6 +302,20 @@ func Truncate(s string, n int) string {
 		return s
 	}
 	const mark = "\n…(truncated)"
+	cut := max(n-len(mark), 0)
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + mark
+}
+
+// clip shortens a single-line string such as a title to at most n bytes,
+// ending it with an ellipsis when it was cut.
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	const mark = "…"
 	cut := max(n-len(mark), 0)
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--

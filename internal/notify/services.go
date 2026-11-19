@@ -4,13 +4,16 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
 	"net"
 	"net/http"
 	"net/smtp"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -18,28 +21,58 @@ import (
 	"netmore/internal/event"
 )
 
-func post(ctx context.Context, c *http.Client, url string, body []byte, headers map[string]string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+// send performs one HTTP request and treats any non-2xx status as an error.
+func send(ctx context.Context, c *http.Client, method, target string, body []byte, headers map[string]string) error {
+	return request(ctx, c, method, target, body, headers, nil)
+}
+
+// request performs one HTTP request, decoding a JSON response into out when
+// out is not nil. Errors name only the host: several services put secrets in
+// the URL path.
+func request(ctx context.Context, c *http.Client, method, target string, body []byte, headers map[string]string, out any) error {
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, target, rd)
 	if err != nil {
-		return err
+		return fmt.Errorf("invalid url: %w", redactURLError(err))
 	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
 	resp, err := c.Do(req)
 	if err != nil {
-		return err
+		return fmt.Errorf("%s: %w", req.URL.Host, redactURLError(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("%s: HTTP %d: %s", url, resp.StatusCode, strings.TrimSpace(string(msg)))
+		return fmt.Errorf("%s: HTTP %d: %s", req.URL.Host, resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	if out != nil {
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out); err != nil {
+			return fmt.Errorf("%s: decoding response: %w", req.URL.Host, err)
+		}
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
 	return nil
 }
 
-func postJSON(ctx context.Context, c *http.Client, url string, v any, headers map[string]string) error {
+// redactURLError drops the URL that net/http wraps around transport errors.
+func redactURLError(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return ue.Err
+	}
+	return err
+}
+
+func post(ctx context.Context, c *http.Client, target string, body []byte, headers map[string]string) error {
+	return send(ctx, c, http.MethodPost, target, body, headers)
+}
+
+func sendJSON(ctx context.Context, c *http.Client, method, target string, v any, headers map[string]string) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -48,7 +81,35 @@ func postJSON(ctx context.Context, c *http.Client, url string, v any, headers ma
 	for k, v := range headers {
 		h[k] = v
 	}
-	return post(ctx, c, url, b, h)
+	return send(ctx, c, method, target, b, h)
+}
+
+func postJSON(ctx context.Context, c *http.Client, target string, v any, headers map[string]string) error {
+	return sendJSON(ctx, c, http.MethodPost, target, v, headers)
+}
+
+func postForm(ctx context.Context, c *http.Client, target string, form url.Values, headers map[string]string) error {
+	h := map[string]string{"Content-Type": "application/x-www-form-urlencoded"}
+	for k, v := range headers {
+		h[k] = v
+	}
+	return post(ctx, c, target, []byte(form.Encode()), h)
+}
+
+// endpoint joins a base URL and a path, tolerating a trailing slash on base.
+func endpoint(base, path string) string {
+	return strings.TrimRight(base, "/") + path
+}
+
+func basicAuth(user, pass string) string {
+	return "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+pass))
+}
+
+func orDefault(v, def string) string {
+	if v == "" {
+		return def
+	}
+	return v
 }
 
 func ascii(s string) string {
@@ -116,29 +177,20 @@ func (n *Ntfy) Send(ctx context.Context, m Message) error {
 	if n.Click != "" {
 		h["Click"] = n.Click
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(n.URL, "/")+"/"+n.Topic, strings.NewReader(body))
-	if err != nil {
-		return err
-	}
-	for k, v := range h {
-		req.Header.Set(k, v)
-	}
 	switch {
 	case n.Token != "":
-		req.Header.Set("Authorization", "Bearer "+n.Token)
+		h["Authorization"] = "Bearer " + n.Token
 	case n.User != "":
-		req.SetBasicAuth(n.User, n.Pass)
+		h["Authorization"] = basicAuth(n.User, n.Pass)
 	}
-	resp, err := n.client.Do(req)
-	if err != nil {
-		return err
+	return post(ctx, n.client, endpoint(n.URL, "/"+n.Topic), []byte(body), h)
+}
+
+func buildNtfy(c TargetConfig, name string) (Notifier, error) {
+	if c.Topic == "" {
+		return nil, errors.New("topic is required")
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("ntfy: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
-	}
-	return nil
+	return &Ntfy{name: name, URL: orDefault(c.URL, "https://ntfy.sh"), Topic: c.Topic, Token: c.Token, User: c.Username, Pass: c.Password, Markdown: c.markdown(true), Click: c.Click, client: httpClient}, nil
 }
 
 type Webhook struct {
@@ -149,16 +201,30 @@ type Webhook struct {
 
 func (w *Webhook) Name() string { return w.name }
 
+// webhookPayload is the JSON document the webhook and command notifiers
+// deliver: the rendered message plus the full event.
+type webhookPayload struct {
+	Title    string       `json:"title"`
+	Message  string       `json:"message"`
+	Details  string       `json:"details,omitempty"`
+	Severity string       `json:"severity"`
+	Kind     event.Kind   `json:"kind"`
+	Event    *event.Event `json:"event"`
+}
+
+func payloadOf(m Message) webhookPayload {
+	return webhookPayload{m.Title, m.Body, m.Details, m.Severity.String(), m.Kind, m.Event}
+}
+
 func (w *Webhook) Send(ctx context.Context, m Message) error {
-	payload := struct {
-		Title    string       `json:"title"`
-		Message  string       `json:"message"`
-		Details  string       `json:"details,omitempty"`
-		Severity string       `json:"severity"`
-		Kind     event.Kind   `json:"kind"`
-		Event    *event.Event `json:"event"`
-	}{m.Title, m.Body, m.Details, m.Severity.String(), m.Kind, m.Event}
-	return postJSON(ctx, w.client, w.URL, payload, w.Headers)
+	return postJSON(ctx, w.client, w.URL, payloadOf(m), w.Headers)
+}
+
+func buildWebhook(c TargetConfig, name string) (Notifier, error) {
+	if c.URL == "" {
+		return nil, errors.New("url is required")
+	}
+	return &Webhook{name: name, URL: c.URL, Headers: c.Headers, client: httpClient}, nil
 }
 
 type Slack struct {
@@ -173,6 +239,13 @@ func (s *Slack) Send(ctx context.Context, m Message) error {
 	return postJSON(ctx, s.client, s.URL, map[string]string{"text": text}, nil)
 }
 
+func buildSlack(c TargetConfig, name string) (Notifier, error) {
+	if c.URL == "" {
+		return nil, errors.New("url (incoming webhook) is required")
+	}
+	return &Slack{name: name, URL: c.URL, client: httpClient}, nil
+}
+
 type Discord struct {
 	name, URL string
 	client    *http.Client
@@ -183,6 +256,13 @@ func (d *Discord) Name() string { return d.name }
 func (d *Discord) Send(ctx context.Context, m Message) error {
 	text := compose("**"+m.Title+"**\n"+m.Body, m.Details, 1990, "```")
 	return postJSON(ctx, d.client, d.URL, map[string]string{"content": text}, nil)
+}
+
+func buildDiscord(c TargetConfig, name string) (Notifier, error) {
+	if c.URL == "" {
+		return nil, errors.New("url (webhook) is required")
+	}
+	return &Discord{name: name, URL: c.URL, client: httpClient}, nil
 }
 
 type Telegram struct {
@@ -201,13 +281,19 @@ func (t *Telegram) Send(ctx context.Context, m Message) error {
 			text += "\n\n<pre>" + html.EscapeString(Truncate(m.Details, room*3/4)) + "</pre>"
 		}
 	}
-	url := strings.TrimRight(t.API, "/") + "/bot" + t.Token + "/sendMessage"
-	return postJSON(ctx, t.client, url, map[string]any{
+	return postJSON(ctx, t.client, endpoint(t.API, "/bot"+t.Token+"/sendMessage"), map[string]any{
 		"chat_id":                  t.ChatID,
 		"text":                     text,
 		"parse_mode":               "HTML",
 		"disable_web_page_preview": true,
 	}, nil)
+}
+
+func buildTelegram(c TargetConfig, name string) (Notifier, error) {
+	if c.Token == "" || c.ChatID == "" {
+		return nil, errors.New("token and chat_id are required")
+	}
+	return &Telegram{name: name, API: orDefault(c.URL, "https://api.telegram.org"), Token: c.Token, ChatID: c.ChatID, client: httpClient}, nil
 }
 
 type Gotify struct {
@@ -231,7 +317,14 @@ func (g *Gotify) Send(ctx context.Context, m Message) error {
 	if g.Markdown {
 		payload["extras"] = map[string]any{"client::display": map[string]string{"contentType": "text/markdown"}}
 	}
-	return postJSON(ctx, g.client, strings.TrimRight(g.URL, "/")+"/message", payload, map[string]string{"X-Gotify-Key": g.Token})
+	return postJSON(ctx, g.client, endpoint(g.URL, "/message"), payload, map[string]string{"X-Gotify-Key": g.Token})
+}
+
+func buildGotify(c TargetConfig, name string) (Notifier, error) {
+	if c.URL == "" || c.Token == "" {
+		return nil, errors.New("url and token are required")
+	}
+	return &Gotify{name: name, URL: c.URL, Token: c.Token, Markdown: c.markdown(true), client: httpClient}, nil
 }
 
 type Email struct {
@@ -242,6 +335,21 @@ type Email struct {
 }
 
 func (e *Email) Name() string { return e.name }
+
+func buildEmail(c TargetConfig, name string) (Notifier, error) {
+	if c.SMTPHost == "" || c.From == "" || len(c.To) == 0 {
+		return nil, errors.New("smtp_host, from and to are required")
+	}
+	port := c.SMTPPort
+	if port == 0 {
+		port = 587
+	}
+	starttls := true
+	if c.StartTLS != nil {
+		starttls = *c.StartTLS
+	}
+	return &Email{name: name, Host: c.SMTPHost, Port: port, User: c.Username, Pass: c.Password, From: c.From, To: c.To, StartTLS: starttls}, nil
+}
 
 func (e *Email) Send(ctx context.Context, m Message) error {
 	var msg bytes.Buffer

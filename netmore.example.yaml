@@ -113,6 +113,45 @@ notify:
     #   password: ${SMTP_PASSWORD}
     #   from: alerts@example.com
     #   to: [ops@example.com]
+    # - type: pushover
+    #   token: ${PUSHOVER_APP_TOKEN}
+    #   user_key: ${PUSHOVER_USER_KEY}
+    # - type: pushbullet
+    #   token: ${PUSHBULLET_TOKEN}
+    # - type: signal                  # signal-cli-rest-api
+    #   url: http://127.0.0.1:8080
+    #   from: "+15550100"
+    #   to: ["+15550101"]
+    # - type: matrix
+    #   url: https://matrix.example.org
+    #   token: ${MATRIX_ACCESS_TOKEN}
+    #   room: "#security:example.org" # or !roomid:example.org
+    # - type: teams                   # Workflows webhook
+    #   url: https://example.webhook.office.com/...
+    # - type: mattermost
+    #   url: https://mattermost.example.com/hooks/...
+    #   channel: security
+    # - type: rocketchat
+    #   url: https://chat.example.com/hooks/...
+    # - type: googlechat
+    #   url: https://chat.googleapis.com/v1/spaces/.../messages?key=...&token=...
+    # - type: zulip
+    #   url: https://zulip.example.com
+    #   username: netmore-bot@zulip.example.com
+    #   token: ${ZULIP_API_KEY}
+    #   channel: security
+    #   topic: netmore
+    # - type: pagerduty
+    #   routing_key: ${PAGERDUTY_ROUTING_KEY}
+    #   min_severity: high
+    # - type: opsgenie
+    #   token: ${OPSGENIE_API_KEY}
+    #   # url: https://api.eu.opsgenie.com
+    # - type: apprise                 # Apprise API server
+    #   url: http://127.0.0.1:8000
+    #   key: netmore                  # stored config, or urls: [...]
+    # - type: command                 # JSON on stdin, NETMORE_* env vars
+    #   command: [/usr/local/bin/netmore-alert, --json]
 
 fail2ban:
   enabled: false
