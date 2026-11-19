@@ -154,13 +154,13 @@ notify:
     #   command: [/usr/local/bin/netmore-alert, --json]
 
 # Which events block their source, through every enabled backend
-# (fail2ban, command). Trusted and local addresses never are.
+# (fail2ban, crowdsec, command). Trusted and local addresses never are.
 ban:
   min_severity: medium
   on: [scan_alert, scan_report, ssh_bruteforce]
   # Don't re-issue a ban for the same address within this interval.
   recheck: 10m
-  # Ban length for the command; fail2ban uses its jail's bantime.
+  # Ban length for CrowdSec and the command; fail2ban uses its jail's bantime.
   duration: 24h
   # Run a program for every ban (no shell). Placeholders: {ip}, {family}
   # (ipv4/ipv6), {kind}, {reason}, {duration} (24h0m0s), {seconds}. Examples:
@@ -181,6 +181,24 @@ fail2ban:
   jail: netmore
   client: fail2ban-client
   log_path: /var/log/netmore/bans.log
+
+crowdsec:
+  enabled: false
+  # A machine of the CrowdSec Local API, registered with
+  #   sudo cscli machines add netmore --auto -f /etc/netmore/crowdsec.yaml
+  # (do not reuse the agent's local_api_credentials.yaml).
+  credentials: /etc/netmore/crowdsec.yaml
+  url: http://127.0.0.1:8080        # overrides the file's url
+  # login: netmore                  # instead of a credentials file
+  # password: ${CROWDSEC_PASSWORD}
+  # ca_file: /etc/crowdsec/tls/ca.crt
+  # Let CrowdSec share NetMore's alerts with CrowdSec Central as its
+  # console's share_custom setting allows. Off, they count as manual
+  # decisions, which are shared only with share_manual_decisions.
+  share: false
+  # Addresses in these CrowdSec parser whitelists are never banned ("-" to
+  # ignore them; CrowdSec applies them to its logs, not to API decisions).
+  whitelists: /etc/crowdsec/parsers/s02-enrich
 
 log:
   level: info     # debug | info | warn | error

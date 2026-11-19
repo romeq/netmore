@@ -13,30 +13,32 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"netmore/internal/crowdsec"
 	"netmore/internal/event"
 	"netmore/internal/jail"
 	"netmore/internal/notify"
 )
 
 type Config struct {
-	Hostname       string    `yaml:"hostname"`
-	Interfaces     []string  `yaml:"interfaces"`
-	LocalAddresses []string  `yaml:"local_addresses"`
-	Allowlist      []string  `yaml:"allowlist"`
-	Capture        Capture   `yaml:"capture"`
-	Detection      Detection `yaml:"detection"`
-	SSH            SSH       `yaml:"ssh"`
-	Origin         Origin    `yaml:"origin"`
-	Store          Store     `yaml:"store"`
-	Notify         Notify    `yaml:"notify"`
-	Ban            Ban       `yaml:"ban"`
-	Fail2ban       Fail2ban  `yaml:"fail2ban"`
-	Log            Log       `yaml:"log"`
+	Hostname       string          `yaml:"hostname"`
+	Interfaces     []string        `yaml:"interfaces"`
+	LocalAddresses []string        `yaml:"local_addresses"`
+	Allowlist      []string        `yaml:"allowlist"`
+	Capture        Capture         `yaml:"capture"`
+	Detection      Detection       `yaml:"detection"`
+	SSH            SSH             `yaml:"ssh"`
+	Origin         Origin          `yaml:"origin"`
+	Store          Store           `yaml:"store"`
+	Notify         Notify          `yaml:"notify"`
+	Ban            Ban             `yaml:"ban"`
+	Fail2ban       Fail2ban        `yaml:"fail2ban"`
+	CrowdSec       crowdsec.Config `yaml:"crowdsec"`
+	Log            Log             `yaml:"log"`
 }
 
 // Ban decides which events block their source, and for how long when the
-// backend does not have its own ban time (command). The backends are
-// fail2ban and command.
+// backend does not have its own ban time (CrowdSec, command). The backends
+// are fail2ban, crowdsec and command.
 type Ban struct {
 	MinSeverity    string        `yaml:"min_severity"`
 	On             []string      `yaml:"on"`
@@ -99,7 +101,7 @@ type Fail2ban struct {
 
 // BanEnabled reports whether any ban backend is configured.
 func (c *Config) BanEnabled() bool {
-	return c.Fail2ban.Enabled || len(c.Ban.Command) > 0
+	return c.Fail2ban.Enabled || c.CrowdSec.Enabled || len(c.Ban.Command) > 0
 }
 
 type Log struct {
@@ -130,6 +132,7 @@ func Default() *Config {
 		Notify:   Notify{MinSeverity: "medium", Cooldown: 10 * time.Minute, ScanProgress: true},
 		Ban:      Ban{Duration: 24 * time.Hour, CommandTimeout: 15 * time.Second},
 		Fail2ban: Fail2ban{Config: jail.Config{Mode: "client", Jail: "netmore", Client: "fail2ban-client", LogPath: "/var/log/netmore/bans.log"}},
+		CrowdSec: crowdsec.Config{URL: "http://127.0.0.1:8080"},
 		Log:      Log{Level: "info", Format: "text"},
 	}
 }
@@ -227,6 +230,11 @@ func (c *Config) Validate() error {
 	case "client", "log", "both":
 	default:
 		errs = append(errs, fmt.Errorf("fail2ban.mode %q: want client, log or both", c.Fail2ban.Mode))
+	}
+	if c.CrowdSec.Enabled {
+		if _, err := crowdsec.New(c.CrowdSec, ""); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	for i, t := range c.Notify.Targets {
 		if _, err := notify.Build(t, event.Info); err != nil {

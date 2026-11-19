@@ -20,6 +20,7 @@ import (
 	"netmore/internal/ban"
 	"netmore/internal/capture"
 	"netmore/internal/config"
+	"netmore/internal/crowdsec"
 	"netmore/internal/engine"
 	"netmore/internal/event"
 	"netmore/internal/jail"
@@ -127,6 +128,13 @@ func buildBans(cfg *config.Config) (*ban.Manager, error) {
 		}
 		j.RefreshIgnore(context.Background())
 		backends = append(backends, j)
+	}
+	if cfg.CrowdSec.Enabled {
+		c, err := crowdsec.New(cfg.CrowdSec, version)
+		if err != nil {
+			return nil, err
+		}
+		backends = append(backends, c)
 	}
 	if len(cfg.Ban.Command) > 0 {
 		c, err := ban.NewCommand(cfg.Ban.Command, cfg.Ban.CommandTimeout)
