@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/gopacket/gopacket/pcap"
 	"github.com/gopacket/gopacket/pcapgo"
 
+	"netmore/internal/hostnet"
 	"netmore/internal/packet"
 )
 
@@ -83,18 +85,37 @@ func (l *Live) Stats() (received, dropped int) {
 	return s.PacketsReceived, s.PacketsDropped + s.PacketsIfDropped
 }
 
-// DefaultInterface picks the first up, non-loopback device with an address.
+// DefaultInterface picks the interface the host's own traffic uses: the one
+// carrying the default route (preferring a physical one over a VPN), else
+// the first up, non-loopback device with an address that does not belong to
+// a container runtime, CNI or bridge (docker0, cni0, kube-ipvs0, ...).
 func DefaultInterface() (string, error) {
 	devs, err := pcap.FindAllDevs()
 	if err != nil {
 		return "", err
 	}
-	for _, d := range devs {
-		if d.Flags&0x1 != 0 {
-			continue
+	return pickInterface(hostnet.DefaultRouteInterfaces("/"), devs)
+}
+
+func pickInterface(routes []string, devs []pcap.Interface) (string, error) {
+	listed := func(name string) bool {
+		return slices.ContainsFunc(devs, func(d pcap.Interface) bool { return d.Name == name })
+	}
+	for _, vpnOK := range []bool{false, true} {
+		for _, r := range routes {
+			if listed(r) && !hostnet.IsVirtual(r) && (vpnOK || !hostnet.IsVPN(r)) {
+				return r, nil
+			}
 		}
-		if len(d.Addresses) > 0 {
-			return d.Name, nil
+	}
+	for _, virtualOK := range []bool{false, true} {
+		for _, d := range devs {
+			if d.Flags&0x1 != 0 || len(d.Addresses) == 0 {
+				continue
+			}
+			if virtualOK || (!hostnet.IsVirtual(d.Name) && !hostnet.IsVPN(d.Name)) {
+				return d.Name, nil
+			}
 		}
 	}
 	return "", errors.New("no capture interface with an address found; set interfaces in the config")

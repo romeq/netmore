@@ -10,6 +10,7 @@ import (
 
 	"github.com/gopacket/gopacket"
 	"github.com/gopacket/gopacket/layers"
+	"github.com/gopacket/gopacket/pcap"
 	"github.com/gopacket/gopacket/pcapgo"
 
 	"netmore/internal/packet"
@@ -107,5 +108,32 @@ func TestOpenFileReadsPcap(t *testing.T) {
 	got, ci, err := f.ReadPacketData()
 	if err != nil || !bytes.Equal(got, data) || ci.Timestamp.Unix() != 100 {
 		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestPickInterface(t *testing.T) {
+	addr := []pcap.InterfaceAddress{{}}
+	devs := []pcap.Interface{
+		{Name: "docker0", Addresses: addr},
+		{Name: "kube-ipvs0", Addresses: addr},
+		{Name: "wg0", Addresses: addr},
+		{Name: "eth0", Addresses: addr},
+		{Name: "lo", Flags: 0x1, Addresses: addr},
+	}
+	for _, tc := range []struct {
+		routes []string
+		want   string
+	}{
+		{[]string{"wg0", "eth0"}, "eth0"}, // physical default route beats a VPN one
+		{[]string{"wg0"}, "wg0"},          // VPN is the only default route
+		{nil, "eth0"},                     // no routing info: skip container bridges and VPNs
+		{[]string{"missing0"}, "eth0"},
+	} {
+		if got, err := pickInterface(tc.routes, devs); err != nil || got != tc.want {
+			t.Errorf("routes %v: got %q, %v; want %q", tc.routes, got, err, tc.want)
+		}
+	}
+	if got, _ := pickInterface(nil, devs[:2]); got != "docker0" {
+		t.Errorf("only virtual interfaces: got %q", got)
 	}
 }
