@@ -18,12 +18,41 @@ WatchdogSec=2min
 TimeoutStopSec=30s
 
 StateDirectory=netmore
+StateDirectoryMode=0750
 LogsDirectory=netmore
+LogsDirectoryMode=0750
+UMask=0027
+
+# Runs as root, but only with what it needs: packet capture (NET_RAW,
+# NET_ADMIN) and reading auth logs owned by another user (DAC_READ_SEARCH).
+# fail2ban-client and journalctl inherit the same limits.
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN CAP_DAC_READ_SEARCH
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
+ReadWritePaths=-/run/fail2ban
 PrivateTmp=yes
-ReadWritePaths=/var/lib/netmore /var/log/netmore -/run/fail2ban -/var/run/fail2ban
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RemoveIPC=yes
+# AF_PACKET for capture, AF_NETLINK for interface addresses, AF_UNIX for
+# fail2ban, journald and the resolver.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# MemoryDenyWriteExecute=yes is safe for NetMore itself, but would break a
+# `command` notifier written in a JIT runtime (Node.js, Java); add it in a
+# drop-in if you do not use one.
 
 [Install]
 WantedBy=multi-user.target
