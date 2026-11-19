@@ -1,0 +1,134 @@
+# NetMore configuration. Every key is optional; values shown are defaults
+# unless marked "example". ${VAR} and ${VAR:-default} are expanded from the
+# environment, so secrets can live in /etc/netmore/netmore.env.
+
+# Name used in notifications (default: system hostname).
+# hostname: web1
+
+# Interfaces to capture on. Empty = first up, non-loopback interface.
+# On Linux "any" captures every interface.
+interfaces: []
+
+# Extra addresses/CIDRs that belong to this host (interface addresses are
+# detected automatically and refreshed every minute).
+local_addresses: []
+
+# Sources that are never reported as scanners and never banned
+# (monitoring systems, your office, load balancer health checks).
+allowlist: []
+#  - 192.0.2.0/24
+#  - 203.0.113.7
+
+capture:
+  enabled: true
+  # Bytes kept per packet; enough for headers plus banners and HTTP heads.
+  snaplen: 1024
+  promiscuous: false
+  # Kernel filter. The default sees everything NetMore needs; on very busy
+  # hosts you can exclude bulk traffic you trust, e.g.
+  #   "ip or ip6 and not (src net 10.0.0.0/8 and tcp port 5432)"
+  bpf: "ip or ip6"
+  buffer_mb: 8
+
+detection:
+  # Distinct ports a source must probe before ordinary connection attempts
+  # count as a scan.
+  min_ports: 10
+  # Distinct ports needed when probes carry a scanner fingerprint
+  # (nmap raw SYN, ZMap, option-less SYN). OS detection, NSE and nmap
+  # service probes qualify immediately.
+  min_ports_signature: 3
+  # A scan ends (and its full reconstruction is sent) after this much quiet.
+  session_idle: 90s
+  # Long scans are reported at least this often.
+  session_max: 1h
+  # Sub-threshold probes are remembered this long so slow (-T0/-T1) scans
+  # still add up.
+  slow_scan_window: 6h
+
+ssh:
+  enabled: true
+  # auto: follow whichever of `files` exist, else journald.
+  # file | journald force one source.
+  source: auto
+  files: [/var/log/auth.log, /var/log/secure]
+  journalctl: journalctl
+  # Replay existing log content on start (default: only new lines).
+  from_start: false
+  # Failures from one source within the window that raise a brute-force
+  # alert; it is raised again each time the count doubles.
+  bruteforce_threshold: 5
+  bruteforce_window: 10m
+  # Notify on every successful login.
+  notify_logins: true
+
+origin:
+  reverse_dns: true
+  # Optional MaxMind (GeoLite2) databases for country/city and ASN.
+  geoip_city_db: ""   # example: /usr/share/GeoIP/GeoLite2-City.mmdb
+  geoip_asn_db: ""    # example: /usr/share/GeoIP/GeoLite2-ASN.mmdb
+
+store:
+  # Every event as one JSON line; read by `netmore stats` and `netmore show`.
+  path: /var/lib/netmore/events.jsonl
+
+notify:
+  # Events below this severity are stored but not sent.
+  # info < low < medium < high < critical
+  min_severity: medium
+  # Same kind of event from the same source is sent at most once per
+  # cooldown (successful SSH logins are always sent).
+  cooldown: 10m
+  # Send an alert as soon as a scan is detected, before its final report.
+  scan_progress: true
+  targets:
+    # ntfy is the default type; url defaults to https://ntfy.sh.
+    # If no targets are listed, NETMORE_NTFY_TOPIC (and optionally
+    # NETMORE_NTFY_URL / NETMORE_NTFY_TOKEN) creates one.
+    - type: ntfy
+      topic: ${NETMORE_NTFY_TOPIC:-change-me-to-a-long-random-topic}
+      # url: https://ntfy.example.com
+      # token: ${NTFY_TOKEN}          # or username/password
+      # markdown: true                # code-block the nmap output
+      # min_severity: medium
+      # kinds: [scan_alert, scan_report, ssh_login, ssh_bruteforce]
+
+    # - type: webhook                 # full event as JSON
+    #   url: https://hooks.example.com/netmore
+    #   headers: {Authorization: "Bearer ${HOOK_TOKEN}"}
+    # - type: slack
+    #   url: https://hooks.slack.com/services/...
+    # - type: discord
+    #   url: https://discord.com/api/webhooks/...
+    # - type: telegram
+    #   token: ${TELEGRAM_BOT_TOKEN}
+    #   chat_id: "123456789"
+    # - type: gotify
+    #   url: https://gotify.example.com
+    #   token: ${GOTIFY_APP_TOKEN}
+    # - type: email
+    #   smtp_host: smtp.example.com
+    #   smtp_port: 587                 # 465 = implicit TLS
+    #   username: alerts@example.com
+    #   password: ${SMTP_PASSWORD}
+    #   from: alerts@example.com
+    #   to: [ops@example.com]
+
+fail2ban:
+  enabled: false
+  # client: `fail2ban-client set <jail> banip <ip>` (immediate, needs root)
+  # log:    append to log_path, watched by contrib/fail2ban (no root needed)
+  # both:   do both
+  mode: client
+  jail: netmore
+  client: fail2ban-client
+  log_path: /var/log/netmore/bans.log
+  # Minimum severity and event kinds that trigger a ban.
+  min_severity: medium
+  on: [scan_alert, scan_report, ssh_bruteforce]
+  # Don't re-issue a ban for the same address within this interval.
+  recheck: 10m
+
+log:
+  level: info     # debug | info | warn | error
+  format: text    # text | json

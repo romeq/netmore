@@ -1,0 +1,261 @@
+package sshmon
+
+import (
+	"net/netip"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type Kind string
+
+const (
+	FindLogin      Kind = "login"
+	FindBruteforce Kind = "bruteforce"
+	FindProbe      Kind = "probe"
+	FindLogout     Kind = "logout"
+)
+
+type Finding struct {
+	Kind          Kind           `json:"kind"`
+	Entry         Entry          `json:"entry"`
+	Failures      int            `json:"failures,omitempty"`
+	Users         map[string]int `json:"users,omitempty"`
+	Since         time.Time      `json:"since,omitzero"`
+	PriorFailures int            `json:"prior_failures,omitempty"`
+	Nmap          bool           `json:"nmap,omitempty"`
+}
+
+// TopUsers returns the most-tried user names, most frequent first.
+func (f Finding) TopUsers(n int) []string {
+	type kv struct {
+		k string
+		v int
+	}
+	var list []kv
+	for k, v := range f.Users {
+		list = append(list, kv{k, v})
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].v > list[j].v || list[i].v == list[j].v && list[i].k < list[j].k })
+	var out []string
+	for i, e := range list {
+		if i == n {
+			break
+		}
+		out = append(out, e.k+"×"+strconv.Itoa(e.v))
+	}
+	return out
+}
+
+type Config struct {
+	Threshold int
+	Window    time.Duration
+	// FinalCounts emits a closing brute-force finding with the full count
+	// when a source goes quiet or on Flush (offline analysis).
+	FinalCounts bool
+}
+
+type mark struct {
+	at time.Time
+	n  int
+}
+
+type source struct {
+	marks   []mark
+	users   map[string]int
+	next    int
+	alerted int
+	last    time.Time
+}
+
+type conn struct {
+	failed  int
+	invalid bool
+	user    string
+	at      time.Time
+}
+
+// Tracker turns sshd log entries into findings: every successful login, a
+// brute-force alert when failures from one source cross the threshold (and
+// again each time they double), and pre-auth probes such as banner grabs.
+type Tracker struct {
+	cfg   Config
+	src   map[string]*source
+	conns map[string]*conn
+	emit  func(Finding)
+	ops   int
+}
+
+func NewTracker(cfg Config, emit func(Finding)) *Tracker {
+	if cfg.Threshold <= 0 {
+		cfg.Threshold = 5
+	}
+	if cfg.Window <= 0 {
+		cfg.Window = 10 * time.Minute
+	}
+	return &Tracker{cfg: cfg, src: map[string]*source{}, conns: map[string]*conn{}, emit: emit}
+}
+
+func connKey(e Entry) string { return e.Remote + "#" + strconv.Itoa(e.Port) }
+
+func (t *Tracker) Handle(e Entry) {
+	if t.ops++; t.ops%512 == 0 {
+		t.gc(e.Time)
+	}
+	switch e.Type {
+	case Accepted:
+		prior, users := t.failures(e.Remote, e.Time)
+		delete(t.conns, connKey(e))
+		t.emit(Finding{Kind: FindLogin, Entry: e, PriorFailures: prior, Users: users})
+	case Failed:
+		c := t.conn(e)
+		c.failed += e.Repeat
+		c.user = e.User
+		t.fail(e, e.Repeat)
+	case InvalidUser:
+		c := t.conn(e)
+		c.invalid = true
+		c.user = e.User
+	case PreauthClose, MaxAuth:
+		k := connKey(e)
+		c := t.conns[k]
+		delete(t.conns, k)
+		if e.Type == MaxAuth {
+			return
+		}
+		switch {
+		case c != nil && c.failed == 0:
+			if e.User == "" {
+				e.User = c.user
+			}
+			t.fail(e, 1)
+		case c == nil && e.User != "":
+			t.fail(e, 1)
+		case c == nil:
+			t.emit(Finding{Kind: FindProbe, Entry: e})
+		}
+	case NotAllowed:
+		t.fail(e, e.Repeat)
+	case NoIdent, BadBanner, Negotiation, Timeout:
+		t.emit(Finding{Kind: FindProbe, Entry: e, Nmap: strings.Contains(e.Detail, "Nmap")})
+	case Logout:
+		t.emit(Finding{Kind: FindLogout, Entry: e})
+	}
+}
+
+func (t *Tracker) conn(e Entry) *conn {
+	k := connKey(e)
+	c := t.conns[k]
+	if c == nil {
+		c = &conn{at: e.Time}
+		t.conns[k] = c
+	}
+	return c
+}
+
+func (t *Tracker) prune(s *source, now time.Time) int {
+	cut := now.Add(-t.cfg.Window)
+	i := 0
+	for i < len(s.marks) && s.marks[i].at.Before(cut) {
+		i++
+	}
+	s.marks = s.marks[i:]
+	total := 0
+	for _, m := range s.marks {
+		total += m.n
+	}
+	if total == 0 {
+		s.users = map[string]int{}
+		s.next = t.cfg.Threshold
+	}
+	return total
+}
+
+func (t *Tracker) failures(remote string, now time.Time) (int, map[string]int) {
+	s := t.src[remote]
+	if s == nil {
+		return 0, nil
+	}
+	n := t.prune(s, now)
+	return n, copyUsers(s.users)
+}
+
+func copyUsers(m map[string]int) map[string]int {
+	out := make(map[string]int, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+func (t *Tracker) fail(e Entry, n int) {
+	s := t.src[e.Remote]
+	if s == nil {
+		s = &source{users: map[string]int{}, next: t.cfg.Threshold}
+		t.src[e.Remote] = s
+	}
+	t.prune(s, e.Time)
+	if len(s.marks) > 0 && s.marks[len(s.marks)-1].at.Equal(e.Time) {
+		s.marks[len(s.marks)-1].n += n
+	} else if len(s.marks) < 4096 {
+		s.marks = append(s.marks, mark{e.Time, n})
+	} else {
+		s.marks[len(s.marks)-1].n += n
+	}
+	s.last = e.Time
+	user := e.User
+	if user == "" {
+		user = "(none)"
+	}
+	if _, ok := s.users[user]; ok || len(s.users) < 256 {
+		s.users[user] += n
+	}
+	total := 0
+	for _, m := range s.marks {
+		total += m.n
+	}
+	if total >= s.next {
+		s.next = total * 2
+		s.alerted = total
+		t.emit(Finding{Kind: FindBruteforce, Entry: e, Failures: total, Users: copyUsers(s.users), Since: s.marks[0].at})
+	}
+}
+
+// Flush emits closing counts for every source (only with FinalCounts).
+func (t *Tracker) Flush() {
+	for k, s := range t.src {
+		t.closeSource(k, s)
+	}
+}
+
+func (t *Tracker) closeSource(remote string, s *source) {
+	if !t.cfg.FinalCounts || len(s.marks) == 0 {
+		return
+	}
+	total := 0
+	for _, m := range s.marks {
+		total += m.n
+	}
+	if total < t.cfg.Threshold || total <= s.alerted {
+		return
+	}
+	s.alerted = total
+	e := Entry{Time: s.last, Type: Failed, Remote: remote}
+	e.Addr, _ = netip.ParseAddr(strings.Trim(remote, "[]"))
+	t.emit(Finding{Kind: FindBruteforce, Entry: e, Failures: total, Users: copyUsers(s.users), Since: s.marks[0].at})
+}
+
+func (t *Tracker) gc(now time.Time) {
+	for k, s := range t.src {
+		if now.Sub(s.last) > t.cfg.Window {
+			t.closeSource(k, s)
+			delete(t.src, k)
+		}
+	}
+	for k, c := range t.conns {
+		if now.Sub(c.at) > 15*time.Minute {
+			delete(t.conns, k)
+		}
+	}
+}

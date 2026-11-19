@@ -1,0 +1,244 @@
+package config
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"net/netip"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+
+	"netmore/internal/event"
+	"netmore/internal/jail"
+	"netmore/internal/notify"
+)
+
+type Config struct {
+	Hostname       string    `yaml:"hostname"`
+	Interfaces     []string  `yaml:"interfaces"`
+	LocalAddresses []string  `yaml:"local_addresses"`
+	Allowlist      []string  `yaml:"allowlist"`
+	Capture        Capture   `yaml:"capture"`
+	Detection      Detection `yaml:"detection"`
+	SSH            SSH       `yaml:"ssh"`
+	Origin         Origin    `yaml:"origin"`
+	Store          Store     `yaml:"store"`
+	Notify         Notify    `yaml:"notify"`
+	Fail2ban       Fail2ban  `yaml:"fail2ban"`
+	Log            Log       `yaml:"log"`
+}
+
+type Capture struct {
+	Enabled     bool   `yaml:"enabled"`
+	Snaplen     int    `yaml:"snaplen"`
+	Promiscuous bool   `yaml:"promiscuous"`
+	BPF         string `yaml:"bpf"`
+	BufferMB    int    `yaml:"buffer_mb"`
+}
+
+type Detection struct {
+	MinPorts          int           `yaml:"min_ports"`
+	MinPortsSignature int           `yaml:"min_ports_signature"`
+	SessionIdle       time.Duration `yaml:"session_idle"`
+	SessionMax        time.Duration `yaml:"session_max"`
+	SlowScanWindow    time.Duration `yaml:"slow_scan_window"`
+}
+
+type SSH struct {
+	Enabled             bool          `yaml:"enabled"`
+	Source              string        `yaml:"source"`
+	Files               []string      `yaml:"files"`
+	Journalctl          string        `yaml:"journalctl"`
+	FromStart           bool          `yaml:"from_start"`
+	BruteforceThreshold int           `yaml:"bruteforce_threshold"`
+	BruteforceWindow    time.Duration `yaml:"bruteforce_window"`
+	NotifyLogins        bool          `yaml:"notify_logins"`
+}
+
+type Origin struct {
+	ReverseDNS bool   `yaml:"reverse_dns"`
+	CityDB     string `yaml:"geoip_city_db"`
+	ASNDB      string `yaml:"geoip_asn_db"`
+}
+
+type Store struct {
+	Path string `yaml:"path"`
+}
+
+type Notify struct {
+	MinSeverity  string                `yaml:"min_severity"`
+	Cooldown     time.Duration         `yaml:"cooldown"`
+	ScanProgress bool                  `yaml:"scan_progress"`
+	Targets      []notify.TargetConfig `yaml:"targets"`
+}
+
+type Fail2ban struct {
+	jail.Config `yaml:",inline"`
+	MinSeverity string   `yaml:"min_severity"`
+	On          []string `yaml:"on"`
+}
+
+type Log struct {
+	Level  string `yaml:"level"`
+	Format string `yaml:"format"`
+}
+
+func Default() *Config {
+	return &Config{
+		Capture: Capture{Enabled: true, Snaplen: 1024, BPF: "ip or ip6", BufferMB: 8},
+		Detection: Detection{
+			MinPorts:          10,
+			MinPortsSignature: 3,
+			SessionIdle:       90 * time.Second,
+			SessionMax:        time.Hour,
+			SlowScanWindow:    6 * time.Hour,
+		},
+		SSH: SSH{
+			Enabled:             true,
+			Source:              "auto",
+			Files:               []string{"/var/log/auth.log", "/var/log/secure"},
+			BruteforceThreshold: 5,
+			BruteforceWindow:    10 * time.Minute,
+			NotifyLogins:        true,
+		},
+		Origin: Origin{ReverseDNS: true},
+		Store:  Store{Path: "/var/lib/netmore/events.jsonl"},
+		Notify: Notify{MinSeverity: "medium", Cooldown: 10 * time.Minute, ScanProgress: true},
+		Fail2ban: Fail2ban{
+			Config:      jail.Config{Mode: "client", Jail: "netmore", Client: "fail2ban-client", LogPath: "/var/log/netmore/bans.log", Recheck: 10 * time.Minute},
+			MinSeverity: "medium",
+			On:          []string{string(event.ScanAlert), string(event.ScanReport), string(event.SSHBruteforce)},
+		},
+		Log: Log{Level: "info", Format: "text"},
+	}
+}
+
+var envRef = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}`)
+
+// expandEnv substitutes ${VAR} and ${VAR:-default}; a bare $ is left alone
+// so BPF expressions and passwords survive.
+func expandEnv(b []byte) []byte {
+	return envRef.ReplaceAllFunc(b, func(m []byte) []byte {
+		sub := envRef.FindSubmatch(m)
+		if v, ok := os.LookupEnv(string(sub[1])); ok && v != "" {
+			return []byte(v)
+		}
+		return sub[2]
+	})
+}
+
+// Load reads path over the defaults. A missing file is an error only when
+// required is true.
+func Load(path string, required bool) (*Config, error) {
+	c := Default()
+	if path != "" {
+		b, err := os.ReadFile(path)
+		switch {
+		case err == nil:
+			dec := yaml.NewDecoder(bytes.NewReader(expandEnv(b)))
+			dec.KnownFields(true)
+			if err := dec.Decode(c); err != nil && !errors.Is(err, io.EOF) {
+				return nil, fmt.Errorf("%s: %w", path, err)
+			}
+		case errors.Is(err, os.ErrNotExist) && !required:
+		default:
+			return nil, err
+		}
+	}
+	if len(c.Notify.Targets) == 0 {
+		if topic := os.Getenv("NETMORE_NTFY_TOPIC"); topic != "" {
+			c.Notify.Targets = []notify.TargetConfig{{Type: "ntfy", URL: os.Getenv("NETMORE_NTFY_URL"), Topic: topic, Token: os.Getenv("NETMORE_NTFY_TOKEN")}}
+		}
+	}
+	if c.Hostname == "" {
+		c.Hostname, _ = os.Hostname()
+	}
+	return c, c.Validate()
+}
+
+func (c *Config) Validate() error {
+	var errs []error
+	if _, err := ParsePrefixes(c.Allowlist); err != nil {
+		errs = append(errs, fmt.Errorf("allowlist: %w", err))
+	}
+	if _, err := ParsePrefixes(c.LocalAddresses); err != nil {
+		errs = append(errs, fmt.Errorf("local_addresses: %w", err))
+	}
+	if _, err := event.ParseSeverity(c.Notify.MinSeverity); err != nil {
+		errs = append(errs, fmt.Errorf("notify.min_severity: %w", err))
+	}
+	if _, err := event.ParseSeverity(c.Fail2ban.MinSeverity); err != nil {
+		errs = append(errs, fmt.Errorf("fail2ban.min_severity: %w", err))
+	}
+	for _, k := range c.Fail2ban.On {
+		if !validKind(k) {
+			errs = append(errs, fmt.Errorf("fail2ban.on: unknown event kind %q", k))
+		}
+	}
+	for i, t := range c.Notify.Targets {
+		if _, err := notify.Build(t, event.Info); err != nil {
+			errs = append(errs, fmt.Errorf("notify.targets[%d]: %w", i, err))
+		}
+		for _, k := range t.Kinds {
+			if !validKind(k) {
+				errs = append(errs, fmt.Errorf("notify.targets[%d].kinds: unknown event kind %q", i, k))
+			}
+		}
+	}
+	switch c.SSH.Source {
+	case "auto", "file", "journald":
+	default:
+		errs = append(errs, fmt.Errorf("ssh.source %q: want auto, file or journald", c.SSH.Source))
+	}
+	if c.Capture.Snaplen < 128 {
+		errs = append(errs, errors.New("capture.snaplen must be at least 128"))
+	}
+	if c.Detection.MinPorts < 2 {
+		errs = append(errs, errors.New("detection.min_ports must be at least 2"))
+	}
+	return errors.Join(errs...)
+}
+
+func validKind(k string) bool {
+	for _, v := range event.Kinds {
+		if string(v) == k {
+			return true
+		}
+	}
+	return false
+}
+
+// ParsePrefixes accepts single addresses and CIDR prefixes.
+func ParsePrefixes(list []string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, s := range list {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		if strings.Contains(s, "/") {
+			p, err := netip.ParsePrefix(s)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, p.Masked())
+			continue
+		}
+		a, err := netip.ParseAddr(s)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen()))
+	}
+	return out, nil
+}
+
+func (c *Config) Severity(s string) event.Severity {
+	v, _ := event.ParseSeverity(s)
+	return v
+}

@@ -1,0 +1,184 @@
+package notify
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"netmore/internal/event"
+)
+
+type capture struct {
+	mu   sync.Mutex
+	reqs []*http.Request
+	body []string
+}
+
+type handlerTransport struct{ h http.Handler }
+
+func (ht handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	rec := httptest.NewRecorder()
+	ht.h.ServeHTTP(rec, r)
+	return rec.Result(), nil
+}
+
+type fakeServer struct{ URL string }
+
+// server routes the package HTTP client straight into a handler, so tests
+// need no sockets.
+func (c *capture) server(t *testing.T) fakeServer {
+	prev := httpClient
+	httpClient = &http.Client{Transport: handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		c.mu.Lock()
+		c.reqs = append(c.reqs, r)
+		c.body = append(c.body, string(b))
+		c.mu.Unlock()
+	})}}
+	t.Cleanup(func() { httpClient = prev })
+	return fakeServer{URL: "http://notify.test"}
+}
+
+func sample() *event.Event {
+	return &event.Event{
+		Kind: event.ScanReport, Severity: event.High, Source: "198.51.100.23",
+		Title:   "Scan from 198.51.100.23: TCP SYN scan (-sS)",
+		Summary: "Tool: nmap",
+		Details: "Nmap scan report for 10.0.0.5\n" + strings.Repeat("22/tcp open ssh\n", 400),
+		Actions: []string{"banned via fail2ban jail netmore"},
+	}
+}
+
+func TestNtfy(t *testing.T) {
+	var c capture
+	srv := c.server(t)
+	r, err := Build(TargetConfig{URL: srv.URL, Topic: "alerts", Token: "tk_test"}, event.Medium)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Notifier.Send(context.Background(), MessageOf(sample())); err != nil {
+		t.Fatal(err)
+	}
+	req := c.reqs[0]
+	if req.URL.Path != "/alerts" || req.Header.Get("Authorization") != "Bearer tk_test" {
+		t.Errorf("path=%s auth=%s", req.URL.Path, req.Header.Get("Authorization"))
+	}
+	if req.Header.Get("Priority") != "4" || req.Header.Get("Markdown") != "yes" || !strings.Contains(req.Header.Get("Tags"), "warning") {
+		t.Errorf("headers: %v", req.Header)
+	}
+	if !strings.HasPrefix(req.Header.Get("Title"), "[HIGH] Scan from") {
+		t.Errorf("title: %q", req.Header.Get("Title"))
+	}
+	body := c.body[0]
+	if len(body) > 4096 || !strings.Contains(body, "Actions: banned") || !strings.HasSuffix(body, "\n```") || !strings.Contains(body, "(truncated)") {
+		t.Errorf("body len=%d tail=%q", len(body), body[max(0, len(body)-60):])
+	}
+}
+
+func TestWebhookCarriesEvent(t *testing.T) {
+	var c capture
+	srv := c.server(t)
+	r, _ := Build(TargetConfig{Type: "webhook", URL: srv.URL, Headers: map[string]string{"X-Key": "k"}}, event.Info)
+	if err := r.Notifier.Send(context.Background(), MessageOf(sample())); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Severity string       `json:"severity"`
+		Event    *event.Event `json:"event"`
+	}
+	if err := json.Unmarshal([]byte(c.body[0]), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Severity != "high" || got.Event.Source != "198.51.100.23" || c.reqs[0].Header.Get("X-Key") != "k" {
+		t.Errorf("%+v", got)
+	}
+}
+
+func TestChatPlatformsRespectLimits(t *testing.T) {
+	var c capture
+	srv := c.server(t)
+	for _, tc := range []TargetConfig{
+		{Type: "slack", URL: srv.URL},
+		{Type: "discord", URL: srv.URL},
+		{Type: "telegram", URL: srv.URL, Token: "123:abc", ChatID: "42"},
+		{Type: "gotify", URL: srv.URL, Token: "gt"},
+	} {
+		r, err := Build(tc, event.Info)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Notifier.Send(context.Background(), MessageOf(sample())); err != nil {
+			t.Fatalf("%s: %v", tc.Type, err)
+		}
+	}
+	limits := []int{4000, 2000, 4096, 1 << 20}
+	for i, b := range c.body {
+		var m map[string]any
+		_ = json.Unmarshal([]byte(b), &m)
+		text, _ := m["text"].(string)
+		if text == "" {
+			text, _ = m["content"].(string)
+		}
+		if text == "" {
+			text, _ = m["message"].(string)
+		}
+		if text == "" || len(text) > limits[i] {
+			t.Errorf("request %d (%s): len %d", i, c.reqs[i].URL.Path, len(text))
+		}
+	}
+	if c.reqs[2].URL.Path != "/bot123:abc/sendMessage" || c.reqs[3].Header.Get("X-Gotify-Key") != "gt" {
+		t.Errorf("telegram path %s, gotify key %q", c.reqs[2].URL.Path, c.reqs[3].Header.Get("X-Gotify-Key"))
+	}
+}
+
+type fake struct {
+	mu   sync.Mutex
+	sent []Message
+}
+
+func (f *fake) Name() string { return "fake" }
+func (f *fake) Send(_ context.Context, m Message) error {
+	f.mu.Lock()
+	f.sent = append(f.sent, m)
+	f.mu.Unlock()
+	return nil
+}
+
+func TestDispatcherFiltersAndCooldown(t *testing.T) {
+	f := &fake{}
+	d := NewDispatcher([]Route{{Notifier: f, MinSeverity: event.Medium}}, time.Hour, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { d.Run(ctx); close(done) }()
+	e := sample()
+	if !d.Submit(e) {
+		t.Fatal("first event suppressed")
+	}
+	if d.Submit(e) {
+		t.Error("duplicate within cooldown was not suppressed")
+	}
+	login := &event.Event{Kind: event.SSHLogin, Severity: event.Medium, Source: "1.2.3.4", Title: "login"}
+	d.Submit(login)
+	d.Submit(login)
+	d.Submit(&event.Event{Kind: event.SSHProbe, Severity: event.Low, Source: "5.6.7.8", Title: "probe"})
+	cancel()
+	<-done
+	if len(f.sent) != 3 {
+		t.Fatalf("sent %d messages, want 3 (scan + 2 logins, low-severity probe filtered)", len(f.sent))
+	}
+}
+
+func TestBuildErrors(t *testing.T) {
+	for _, c := range []TargetConfig{{}, {Type: "telegram", Token: "x"}, {Type: "nope"}, {Topic: "t", MinSeverity: "loud"}} {
+		if _, err := Build(c, event.Info); err == nil {
+			t.Errorf("expected error for %+v", c)
+		}
+	}
+}

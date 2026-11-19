@@ -1,0 +1,21 @@
+[Unit]
+Description=NetMore scan reconstruction, SSH monitoring and fail2ban blocking
+Documentation=file:///usr/share/doc/netmore/README.md
+After=network-online.target fail2ban.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/netmore run -c /etc/netmore/netmore.yaml
+EnvironmentFile=-/etc/netmore/netmore.env
+Restart=on-failure
+RestartSec=5
+StateDirectory=netmore
+LogsDirectory=netmore
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/netmore /var/log/netmore -/run/fail2ban -/var/run/fail2ban
+
+[Install]
+WantedBy=multi-user.target

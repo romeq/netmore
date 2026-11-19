@@ -1,0 +1,359 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/netip"
+	"os"
+	"os/exec"
+	"os/signal"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"netmore/internal/capture"
+	"netmore/internal/config"
+	"netmore/internal/engine"
+	"netmore/internal/event"
+	"netmore/internal/jail"
+	"netmore/internal/notify"
+	"netmore/internal/origin"
+	"netmore/internal/packet"
+	"netmore/internal/scan"
+	"netmore/internal/sshmon"
+)
+
+func configFlag(fs *flag.FlagSet) *string {
+	return fs.String("c", defaultConfig, "configuration file")
+}
+
+func loadConfig(fs *flag.FlagSet, path string) (*config.Config, error) {
+	explicit := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "c" {
+			explicit = true
+		}
+	})
+	return config.Load(path, explicit)
+}
+
+func newLogger(c config.Log) *slog.Logger {
+	var lvl slog.Level
+	_ = lvl.UnmarshalText([]byte(c.Level))
+	opts := &slog.HandlerOptions{Level: lvl}
+	if strings.EqualFold(c.Format, "json") {
+		return slog.New(slog.NewJSONHandler(os.Stderr, opts))
+	}
+	return slog.New(slog.NewTextHandler(os.Stderr, opts))
+}
+
+type prefixSet []netip.Prefix
+
+func (p prefixSet) Contains(a netip.Addr) bool {
+	a = a.Unmap()
+	for _, x := range p {
+		if x.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// localSet tracks this host's addresses, refreshed periodically so DHCP or
+// interface changes are picked up.
+type localSet struct {
+	static prefixSet
+	addrs  atomic.Pointer[map[netip.Addr]struct{}]
+}
+
+func (l *localSet) refresh() {
+	m := map[netip.Addr]struct{}{}
+	if as, err := net.InterfaceAddrs(); err == nil {
+		for _, a := range as {
+			if n, ok := a.(*net.IPNet); ok {
+				if ip, ok := netip.AddrFromSlice(n.IP); ok {
+					m[ip.Unmap()] = struct{}{}
+				}
+			}
+		}
+	}
+	l.addrs.Store(&m)
+}
+
+func (l *localSet) Contains(a netip.Addr) bool {
+	a = a.Unmap()
+	if m := l.addrs.Load(); m != nil {
+		if _, ok := (*m)[a]; ok {
+			return true
+		}
+	}
+	return l.static.Contains(a)
+}
+
+func localOS() string {
+	if out, err := exec.Command("uname", "-sr").Output(); err == nil {
+		return strings.TrimSpace(string(out))
+	}
+	return runtime.GOOS
+}
+
+func buildRoutes(cfg *config.Config) ([]notify.Route, error) {
+	min, _ := event.ParseSeverity(cfg.Notify.MinSeverity)
+	var routes []notify.Route
+	for i, t := range cfg.Notify.Targets {
+		r, err := notify.Build(t, min)
+		if err != nil {
+			return nil, fmt.Errorf("notify.targets[%d]: %w", i, err)
+		}
+		routes = append(routes, r)
+	}
+	return routes, nil
+}
+
+func scanConfig(cfg *config.Config) scan.Config {
+	return scan.Config{
+		MinPorts:          cfg.Detection.MinPorts,
+		MinPortsSignature: cfg.Detection.MinPortsSignature,
+		SessionIdle:       cfg.Detection.SessionIdle,
+		SessionMax:        cfg.Detection.SessionMax,
+		DormantTTL:        cfg.Detection.SlowScanWindow,
+	}
+}
+
+func cmdRun(args []string) error {
+	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	path := configFlag(fs)
+	fs.Parse(args)
+	cfg, err := loadConfig(fs, *path)
+	if err != nil {
+		return err
+	}
+	log := newLogger(cfg.Log)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	allow, _ := config.ParsePrefixes(cfg.Allowlist)
+	static, _ := config.ParsePrefixes(cfg.LocalAddresses)
+	trusted := prefixSet(allow).Contains
+	locals := &localSet{static: static}
+	locals.refresh()
+
+	var store *event.Store
+	if cfg.Store.Path != "" {
+		if store, err = event.OpenStore(cfg.Store.Path); err != nil {
+			return fmt.Errorf("event store: %w", err)
+		}
+		defer store.Close()
+	}
+	routes, err := buildRoutes(cfg)
+	if err != nil {
+		return err
+	}
+	if len(routes) == 0 {
+		log.Warn("no notification targets configured; set notify.targets or NETMORE_NTFY_TOPIC to get ntfy.sh alerts")
+	}
+	disp := notify.NewDispatcher(routes, cfg.Notify.Cooldown, log)
+
+	var j *jail.Jail
+	if cfg.Fail2ban.Enabled {
+		if j, err = jail.New(cfg.Fail2ban.Config); err != nil {
+			return err
+		}
+		defer j.Close()
+	}
+	res, err := origin.New(origin.Config{ReverseDNS: cfg.Origin.ReverseDNS, CityDB: cfg.Origin.CityDB, ASNDB: cfg.Origin.ASNDB})
+	if err != nil {
+		return fmt.Errorf("geoip: %w", err)
+	}
+	defer res.Close()
+
+	banOn := map[event.Kind]bool{}
+	for _, k := range cfg.Fail2ban.On {
+		banOn[event.Kind(k)] = true
+	}
+	eng := engine.New(engine.Options{
+		Hostname:       cfg.Hostname,
+		Log:            log,
+		Store:          store,
+		Dispatcher:     disp,
+		Jail:           j,
+		Origin:         res,
+		BanMin:         cfg.Severity(cfg.Fail2ban.MinSeverity),
+		BanOn:          banOn,
+		Trusted:        trusted,
+		IsLocal:        locals.Contains,
+		NotifyLogins:   cfg.SSH.NotifyLogins,
+		ScanProgress:   cfg.Notify.ScanProgress,
+		BruteThreshold: cfg.SSH.BruteforceThreshold,
+	})
+
+	engCtx, stopEngine := context.WithCancel(context.Background())
+	dispCtx, stopDisp := context.WithCancel(context.Background())
+	defer stopEngine()
+	defer stopDisp()
+	engDone, dispDone := make(chan struct{}), make(chan struct{})
+	go func() { defer close(dispDone); disp.Run(dispCtx) }()
+	go func() { defer close(engDone); eng.Run(engCtx) }()
+	var workers sync.WaitGroup
+
+	var counters capture.Counters
+	var tr *scan.Tracker
+	if cfg.Capture.Enabled {
+		ifaces := cfg.Interfaces
+		if len(ifaces) == 0 {
+			name, err := capture.DefaultInterface()
+			if err != nil {
+				return err
+			}
+			ifaces = []string{name}
+		}
+		pkts := make(chan *packet.Packet, 1<<16)
+		var lives []*capture.Live
+		for _, name := range ifaces {
+			live, err := capture.OpenLive(capture.LiveOptions{Interface: name, Snaplen: cfg.Capture.Snaplen, Promiscuous: cfg.Capture.Promiscuous, BPF: cfg.Capture.BPF, BufferSize: cfg.Capture.BufferMB << 20})
+			if err != nil {
+				return fmt.Errorf("capture on %s: %w (NetMore needs root or CAP_NET_RAW+CAP_NET_ADMIN)", name, err)
+			}
+			lives = append(lives, live)
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
+				defer live.Close()
+				if err := capture.Run(ctx, live, cfg.Capture.Snaplen, pkts, false, &counters); err != nil {
+					log.Error("capture stopped", "interface", live.Name(), "err", err)
+				}
+			}()
+			log.Info("capturing", "interface", name, "bpf", cfg.Capture.BPF)
+		}
+		sc := scanConfig(cfg)
+		sc.LocalOS = localOS()
+		tr = scan.NewTracker(sc, locals.Contains, trusted, eng.Scan)
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			tick := time.NewTicker(time.Second)
+			refresh := time.NewTicker(time.Minute)
+			status := time.NewTicker(5 * time.Minute)
+			defer tick.Stop()
+			defer refresh.Stop()
+			defer status.Stop()
+			for {
+				select {
+				case p := <-pkts:
+					tr.Handle(p)
+				case now := <-tick.C:
+					tr.Tick(now)
+				case <-refresh.C:
+					locals.refresh()
+				case <-status.C:
+					var kdrop int
+					for _, l := range lives {
+						_, d := l.Stats()
+						kdrop += d
+					}
+					log.Info("capture status", "packets", counters.Packets.Load(), "decoded", counters.Decoded.Load(),
+						"queue_drops", counters.Dropped.Load(), "kernel_drops", kdrop, "sessions", tr.Sessions(), "flows", tr.Flows())
+				case <-ctx.Done():
+					tr.Flush()
+					return
+				}
+			}
+		}()
+	}
+
+	if cfg.SSH.Enabled {
+		if err := startSSH(ctx, cfg, log, eng, &workers); err != nil {
+			return err
+		}
+	}
+	log.Info("netmore running", "version", version, "host", cfg.Hostname, "notifiers", len(routes), "fail2ban", cfg.Fail2ban.Enabled)
+	<-ctx.Done()
+	log.Info("shutting down")
+	workers.Wait()
+	stopEngine()
+	<-engDone
+	stopDisp()
+	<-dispDone
+	return nil
+}
+
+func startSSH(ctx context.Context, cfg *config.Config, log *slog.Logger, eng *engine.Engine, wg *sync.WaitGroup) error {
+	entries := make(chan sshmon.Entry, 1024)
+	var files []string
+	useJournal := cfg.SSH.Source == "journald"
+	if cfg.SSH.Source != "journald" {
+		for _, f := range cfg.SSH.Files {
+			if _, err := os.Stat(f); err == nil || cfg.SSH.Source == "file" {
+				files = append(files, f)
+			}
+		}
+		if len(files) == 0 && cfg.SSH.Source == "auto" {
+			if _, err := exec.LookPath(orDefault(cfg.SSH.Journalctl, "journalctl")); err == nil {
+				useJournal = true
+			}
+		}
+	}
+	for _, f := range files {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := sshmon.FollowFile(ctx, f, cfg.SSH.FromStart, entries); err != nil {
+				log.Error("ssh log follower stopped", "file", f, "err", err)
+			}
+		}()
+		log.Info("following ssh log", "file", f)
+	}
+	if useJournal {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for ctx.Err() == nil {
+				if err := sshmon.FollowJournal(ctx, cfg.SSH.Journalctl, entries); err != nil {
+					log.Error("journalctl stopped, retrying", "err", err)
+				}
+				sleepCtx(ctx, 5*time.Second)
+			}
+		}()
+		log.Info("following sshd in journald")
+	}
+	if len(files) == 0 && !useJournal {
+		log.Warn("ssh monitoring enabled but no auth log or journalctl found")
+		return nil
+	}
+	st := sshmon.NewTracker(sshmon.Config{Threshold: cfg.SSH.BruteforceThreshold, Window: cfg.SSH.BruteforceWindow}, eng.SSH)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case e := <-entries:
+				st.Handle(e)
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return nil
+}
+
+func orDefault(v, d string) string {
+	if v == "" {
+		return d
+	}
+	return v
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
+	}
+}

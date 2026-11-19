@@ -1,0 +1,33 @@
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-11-19 07:01 UTC
+Nmap scan report for nm-target.nmnet (192.168.155.2)
+Host is up, received arp-response (0.00015s latency).
+
+PORT      STATE         SERVICE      REASON
+53/udp    open|filtered domain       no-response
+67/udp    open|filtered dhcps        no-response
+68/udp    closed        dhcpc        port-unreach ttl 64
+69/udp    closed        tftp         port-unreach ttl 64
+111/udp   closed        rpcbind      port-unreach ttl 64
+123/udp   open|filtered ntp          no-response
+135/udp   closed        msrpc        port-unreach ttl 64
+137/udp   closed        netbios-ns   port-unreach ttl 64
+138/udp   open|filtered netbios-dgm  no-response
+139/udp   closed        netbios-ssn  port-unreach ttl 64
+161/udp   open|filtered snmp         no-response
+162/udp   closed        snmptrap     port-unreach ttl 64
+445/udp   open|filtered microsoft-ds no-response
+500/udp   open|filtered isakmp       no-response
+514/udp   closed        syslog       port-unreach ttl 64
+520/udp   closed        route        port-unreach ttl 64
+631/udp   closed        ipp          port-unreach ttl 64
+998/udp   closed        puparp       port-unreach ttl 64
+1434/udp  closed        ms-sql-m     port-unreach ttl 64
+1701/udp  open|filtered L2TP         no-response
+1900/udp  open|filtered upnp         no-response
+4500/udp  open|filtered nat-t-ike    no-response
+5353/udp  closed        zeroconf     port-unreach ttl 64
+49152/udp open|filtered unknown      no-response
+49154/udp open|filtered unknown      no-response
+MAC Address: 82:97:0C:47:1B:31 (Unknown)
+
+Nmap done: 1 IP address (1 host up) scanned in 9.17 seconds
