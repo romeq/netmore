@@ -1,0 +1,24 @@
+# NetMore keeps both files open in append mode, so copytruncate is safe and
+# no reload is needed. `netmore stats` and `netmore show` read only the
+# current events.jsonl.
+/var/lib/netmore/events.jsonl {
+	monthly
+	maxsize 100M
+	rotate 12
+	compress
+	delaycompress
+	missingok
+	notifempty
+	copytruncate
+}
+
+# Watched by the netmore fail2ban jail; fail2ban follows the truncation.
+/var/log/netmore/bans.log {
+	monthly
+	rotate 6
+	compress
+	delaycompress
+	missingok
+	notifempty
+	copytruncate
+}

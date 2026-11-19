@@ -1,0 +1,5 @@
+# systemd-sysusers: the user for the unprivileged drop-in (unprivileged.conf).
+# adm and systemd-journal can read auth.log/secure and the journal.
+u netmore - "NetMore network monitor" /var/lib/netmore
+m netmore adm
+m netmore systemd-journal

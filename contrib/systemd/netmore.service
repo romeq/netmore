@@ -1,6 +1,6 @@
 [Unit]
 Description=NetMore scan reconstruction, SSH monitoring and fail2ban blocking
-Documentation=file:///usr/share/doc/netmore/README.md
+Documentation=file:/usr/local/share/doc/netmore/README.md
 After=network-online.target fail2ban.service
 Wants=network-online.target
 

@@ -1,0 +1,6 @@
+# Keeps NetMore's ban log present. fail2ban refuses to start, with all its
+# jails (sshd included), while the netmore jail's log file is missing.
+# "-" owners: existing files keep theirs (the unprivileged mode hands the
+# directory to the netmore user).
+d /var/log/netmore 0750 - - -
+f /var/log/netmore/bans.log 0640 - - -

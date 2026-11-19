@@ -1,0 +1,5 @@
+# Installed by `make install-unprivileged` as /etc/tmpfiles.d/netmore.conf,
+# replacing the vendor entry: a ban log recreated at boot must belong to the
+# netmore user, or NetMore cannot append to it.
+d /var/log/netmore 0750 netmore netmore -
+f /var/log/netmore/bans.log 0640 netmore netmore -
