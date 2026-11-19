@@ -1,0 +1,45 @@
+# NetMore as a Podman Quadlet (RHEL, Fedora, AlmaLinux, Rocky, openSUSE).
+#
+#   sudo podman build -t localhost/netmore:latest .      # in the source tree
+#   sudo install -m 0600 /dev/null /etc/netmore/netmore.env  # must exist
+#   echo NETMORE_NTFY_TOPIC=netmore-$(openssl rand -hex 8) | sudo tee -a /etc/netmore/netmore.env
+#   sudo cp netmore.container /etc/containers/systemd/
+#   sudo systemctl daemon-reload && sudo systemctl start netmore
+#
+# Run it rootful: it watches the host's traffic and logs. Settings are the
+# NETMORE_* variables described in the README's Docker section.
+[Unit]
+Description=NetMore scan reconstruction and SSH monitoring (container)
+Documentation=file:/usr/local/share/doc/netmore/README.md
+After=network-online.target fail2ban.service
+Wants=network-online.target
+
+[Container]
+Image=localhost/netmore:latest
+ContainerName=netmore
+Exec=run
+Network=host
+DropCapability=ALL
+AddCapability=NET_RAW NET_ADMIN DAC_READ_SEARCH
+NoNewPrivileges=true
+ReadOnly=true
+# Never relabel /var/log for the container (:z/:Z would change the SELinux
+# labels other services depend on); run the container unconfined instead.
+SecurityLabelDisable=true
+EnvironmentFile=/etc/netmore/netmore.env
+Volume=/var/log:/var/log:ro
+Volume=/var/log/netmore:/var/log/netmore
+Volume=/etc/machine-id:/etc/machine-id:ro
+Volume=/etc/localtime:/etc/localtime:ro
+Volume=netmore-data:/var/lib/netmore
+# Hosts whose journal is only in memory (no /var/log/journal):
+# Volume=/run/log/journal:/run/log/journal:ro
+
+[Service]
+Restart=always
+# Time to flush scan reports and deliver pending notifications.
+TimeoutStopSec=40
+ExecStartPre=/usr/bin/install -d -m 0750 /var/log/netmore
+
+[Install]
+WantedBy=multi-user.target

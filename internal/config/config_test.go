@@ -145,3 +145,52 @@ notify:
 		t.Errorf("targets %+v", c.Notify.Targets)
 	}
 }
+
+// The container image ships contrib/docker/netmore.yaml as its default
+// configuration; it must load both bare and with every variable it reads.
+func TestDockerImageConfig(t *testing.T) {
+	const path = "../../contrib/docker/netmore.yaml"
+	for _, k := range []string{"NETMORE_HOSTNAME", "NETMORE_INTERFACES", "NETMORE_ALLOWLIST", "NETMORE_SSH_SOURCE",
+		"NETMORE_GEOIP_CITY_DB", "NETMORE_GEOIP_ASN_DB", "NETMORE_NOTIFY_MIN_SEVERITY", "NETMORE_FAIL2BAN",
+		"NETMORE_LOG_LEVEL", "NETMORE_LOG_FORMAT", "NETMORE_NTFY_TOPIC", "NETMORE_CROWDSEC", "NETMORE_CROWDSEC_URL",
+		"NETMORE_CROWDSEC_LOGIN", "NETMORE_CROWDSEC_PASSWORD"} {
+		t.Setenv(k, "")
+	}
+	c, err := Load(path, true)
+	if err != nil {
+		t.Fatalf("bare: %v", err)
+	}
+	d := Default()
+	if len(c.Interfaces) != 0 || len(c.Allowlist) != 0 || c.Fail2ban.Enabled || c.Fail2ban.Mode != "log" || c.CrowdSec.Enabled ||
+		c.SSH.Source != d.SSH.Source || c.Notify.MinSeverity != d.Notify.MinSeverity || c.Log != d.Log ||
+		c.Origin.CityDB != "" || len(c.Notify.Targets) != 0 {
+		t.Errorf("bare docker config differs from the defaults: %+v", c)
+	}
+	if h, _ := os.Hostname(); c.Hostname != h {
+		t.Errorf("hostname %q, want the system hostname %q", c.Hostname, h)
+	}
+
+	t.Setenv("NETMORE_HOSTNAME", "web1")
+	t.Setenv("NETMORE_INTERFACES", "[eth0, eth1]")
+	t.Setenv("NETMORE_ALLOWLIST", "[192.0.2.0/24, 203.0.113.7]")
+	t.Setenv("NETMORE_SSH_SOURCE", "journald")
+	t.Setenv("NETMORE_GEOIP_CITY_DB", "/usr/share/GeoIP/GeoLite2-City.mmdb")
+	t.Setenv("NETMORE_NOTIFY_MIN_SEVERITY", "high")
+	t.Setenv("NETMORE_FAIL2BAN", "true")
+	t.Setenv("NETMORE_LOG_FORMAT", "json")
+	t.Setenv("NETMORE_NTFY_TOPIC", "netmore-test")
+	t.Setenv("NETMORE_CROWDSEC", "true")
+	t.Setenv("NETMORE_CROWDSEC_URL", "http://crowdsec-service.crowdsec:8080")
+	t.Setenv("NETMORE_CROWDSEC_LOGIN", "netmore")
+	t.Setenv("NETMORE_CROWDSEC_PASSWORD", "secret")
+	c, err = Load(path, true)
+	if err != nil {
+		t.Fatalf("with environment: %v", err)
+	}
+	if c.Hostname != "web1" || len(c.Interfaces) != 2 || c.Interfaces[1] != "eth1" || len(c.Allowlist) != 2 ||
+		c.SSH.Source != "journald" || c.Origin.CityDB == "" || c.Notify.MinSeverity != "high" ||
+		!c.Fail2ban.Enabled || c.Log.Format != "json" || len(c.Notify.Targets) != 1 ||
+		!c.CrowdSec.Enabled || c.CrowdSec.URL != "http://crowdsec-service.crowdsec:8080" || c.CrowdSec.Password != "secret" {
+		t.Errorf("environment not applied: %+v", c)
+	}
+}

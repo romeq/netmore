@@ -2,8 +2,9 @@ VERSION ?= $(shell git describe --tags --always 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 PREFIX  ?= /usr/local
 GO_IMAGE ?= golang:1.27-alpine
+IMAGE    ?= netmore
 
-.PHONY: build test install install-fail2ban dist clean
+.PHONY: build test install install-fail2ban dist docker clean
 
 build:
 	go build -trimpath -ldflags '$(LDFLAGS)' -o netmore ./cmd/netmore
@@ -31,6 +32,9 @@ dist:
 		docker run --rm --platform linux/$$arch -v "$(CURDIR)":/src -w /src $(GO_IMAGE) sh -c \
 			"apk add --no-cache gcc musl-dev libpcap-dev >/dev/null && go build -trimpath -ldflags '$(LDFLAGS)' -o dist/netmore-linux-$$arch ./cmd/netmore"; \
 	done
+
+docker:
+	docker build --build-arg VERSION=$(VERSION) -t $(IMAGE):$(VERSION) -t $(IMAGE):latest .
 
 clean:
 	rm -rf netmore dist

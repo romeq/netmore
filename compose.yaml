@@ -1,0 +1,72 @@
+# NetMore in a container, watching the host it runs on.
+#
+#   echo NETMORE_NTFY_TOPIC=netmore-$(openssl rand -hex 8) > netmore.env
+#   docker compose up -d
+#   docker compose exec netmore netmore stats
+#
+# It shares the host's network stack (to see the host's traffic and
+# addresses) and reads the host's logs, so it is not isolated from the host
+# the way an ordinary service container is.
+services:
+  netmore:
+    build:
+      context: .
+      args:
+        VERSION: ${NETMORE_VERSION:-dev}
+    image: netmore:${NETMORE_VERSION:-latest}
+    container_name: netmore
+    restart: unless-stopped
+    network_mode: host
+    # Root inside the container, but only with capture (NET_RAW, NET_ADMIN)
+    # and reading logs owned by other users (DAC_READ_SEARCH).
+    cap_drop: [ALL]
+    cap_add: [NET_RAW, NET_ADMIN, DAC_READ_SEARCH]
+    # label=disable: on SELinux hosts, read the host's /var/log without
+    # relabelling it (other services rely on its labels).
+    security_opt: ["no-new-privileges:true", "label=disable"]
+    read_only: true
+    tmpfs: [/tmp]
+    # Time to flush scan reports and deliver pending notifications.
+    stop_grace_period: 30s
+    # Secrets and settings (NETMORE_*, tokens referenced from a mounted
+    # config). Optional: without it NetMore runs but sends no alerts.
+    env_file:
+      - path: netmore.env
+        required: false
+    volumes:
+      - data:/var/lib/netmore
+      # sshd logs: auth.log / secure, or the journal in /var/log/journal.
+      - type: bind
+        source: /var/log
+        target: /var/log
+        read_only: true
+        bind: {create_host_path: false}
+      # Ban log for the host's fail2ban (NETMORE_FAIL2BAN=true); created on
+      # the host if missing.
+      - type: bind
+        source: /var/log/netmore
+        target: /var/log/netmore
+        bind: {create_host_path: true}
+      # journalctl picks the host's journal by machine ID. Remove on hosts
+      # without systemd.
+      - type: bind
+        source: /etc/machine-id
+        target: /etc/machine-id
+        read_only: true
+        bind: {create_host_path: false}
+      # Host time zone: auth.log and bans.log timestamps are local time, and
+      # fail2ban ignores ban lines that look older than its findtime.
+      - type: bind
+        source: /etc/localtime
+        target: /etc/localtime
+        read_only: true
+        bind: {create_host_path: false}
+      # Hosts whose journal is only in memory (no /var/log/journal):
+      # - /run/log/journal:/run/log/journal:ro
+      # MaxMind databases (then set NETMORE_GEOIP_CITY_DB / _ASN_DB):
+      # - /usr/share/GeoIP:/usr/share/GeoIP:ro
+      # Your own configuration instead of the environment-driven default:
+      # - ./netmore.yaml:/etc/netmore/netmore.yaml:ro
+
+volumes:
+  data:

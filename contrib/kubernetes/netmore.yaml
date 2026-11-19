@@ -1,0 +1,136 @@
+# NetMore on every Kubernetes node, watching the node it runs on.
+#
+#   kubectl apply -f netmore.yaml
+#   kubectl -n netmore create secret generic netmore-env \
+#     --from-literal=NETMORE_NTFY_TOPIC=netmore-$(openssl rand -hex 8)
+#   kubectl -n netmore exec ds/netmore -- netmore stats
+#
+# The pods share the node's network stack (to see its traffic and
+# addresses) and read the node's logs, so they are not isolated from the
+# node the way ordinary pods are: the namespace allows privileged pods.
+# Build and push the image first (`make docker`, then tag it for your
+# registry) and change `image:` below.
+#
+# Bans: run fail2ban on the nodes with NetMore's jail (`make
+# install-fail2ban`) and set NETMORE_FAIL2BAN=true (the pods write
+# /var/log/netmore/bans.log on the node), or send them to CrowdSec's LAPI
+# (NETMORE_CROWDSEC_*, see the Secret below). On Cilium clusters NodePort
+# traffic is handled in eBPF before netfilter: block there instead.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: netmore
+  labels:
+    # hostNetwork and hostPath are rejected under the baseline profile.
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/warn: privileged
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: netmore-settings
+  namespace: netmore
+data:
+  # Empty = each node's default-route interface. Avoid [any] on nodes: it
+  # also captures every pod veth and the CNI bridge.
+  NETMORE_INTERFACES: "[]"
+  # Pod and service networks talk to the node constantly (scrapes, health
+  # checks); allowlist them if they cause alerts, e.g. [10.42.0.0/16].
+  NETMORE_ALLOWLIST: "[]"
+  NETMORE_SSH_SOURCE: auto
+  NETMORE_NOTIFY_MIN_SEVERITY: medium
+  NETMORE_FAIL2BAN: "false"
+  NETMORE_LOG_FORMAT: json
+---
+# Secrets: notification tokens and CrowdSec machine credentials, e.g.
+#   NETMORE_NTFY_TOPIC, NETMORE_NTFY_TOKEN
+#   NETMORE_CROWDSEC=true
+#   NETMORE_CROWDSEC_URL=http://crowdsec-service.crowdsec.svc.cluster.local:8080
+#   NETMORE_CROWDSEC_LOGIN / NETMORE_CROWDSEC_PASSWORD
+#     (kubectl -n crowdsec exec deploy/crowdsec-lapi -- cscli machines add netmore --auto -f -)
+# Create it with `kubectl create secret generic netmore-env ...`; the pods
+# start without it.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: netmore
+  namespace: netmore
+  labels:
+    app.kubernetes.io/name: netmore
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: netmore
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: netmore
+    spec:
+      hostNetwork: true
+      # Resolve cluster services (an in-cluster CrowdSec LAPI) from the
+      # host network namespace.
+      dnsPolicy: ClusterFirstWithHostNet
+      # Every node, control plane included.
+      tolerations:
+        - operator: Exists
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # Time to flush scan reports and deliver pending notifications.
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: netmore
+          image: netmore:latest
+          imagePullPolicy: IfNotPresent
+          args: [run]
+          envFrom:
+            - configMapRef:
+                name: netmore-settings
+            - secretRef:
+                name: netmore-env
+                optional: true
+          env:
+            - name: NETMORE_HOSTNAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          securityContext:
+            runAsUser: 0
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+              add: [NET_RAW, NET_ADMIN, DAC_READ_SEARCH]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 512Mi
+          volumeMounts:
+            - {name: varlog, mountPath: /var/log, readOnly: true}
+            - {name: banlog, mountPath: /var/log/netmore}
+            - {name: data, mountPath: /var/lib/netmore}
+            - {name: machine-id, mountPath: /etc/machine-id, readOnly: true}
+            - {name: localtime, mountPath: /etc/localtime, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+            # Nodes whose journal is only in memory (no /var/log/journal):
+            # - {name: runjournal, mountPath: /run/log/journal, readOnly: true}
+      volumes:
+        - name: varlog
+          hostPath: {path: /var/log, type: Directory}
+        - name: banlog
+          hostPath: {path: /var/log/netmore, type: DirectoryOrCreate}
+        - name: data
+          hostPath: {path: /var/lib/netmore, type: DirectoryOrCreate}
+        - name: machine-id
+          hostPath: {path: /etc/machine-id, type: File}
+        - name: localtime
+          hostPath: {path: /etc/localtime, type: File}
+        - name: tmp
+          emptyDir: {}
+        # - name: runjournal
+        #   hostPath: {path: /run/log/journal, type: Directory}

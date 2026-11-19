@@ -1,0 +1,50 @@
+# Default configuration of the NetMore container image. Settings come from
+# environment variables (see compose.yaml / netmore.env); to configure
+# everything yourself, mount a file over /etc/netmore/netmore.yaml. All keys
+# are documented in /usr/share/doc/netmore/netmore.example.yaml.
+#
+# Lists are YAML flow lists: NETMORE_INTERFACES='[eth0]',
+# NETMORE_ALLOWLIST='[192.0.2.0/24, 203.0.113.7]'.
+
+hostname: ${NETMORE_HOSTNAME:-}
+# Empty = first up, non-loopback interface of the host. Avoid [any] on Docker
+# hosts: it also captures every container bridge and veth.
+interfaces: ${NETMORE_INTERFACES:-[]}
+allowlist: ${NETMORE_ALLOWLIST:-[]}
+
+# sshd logs are read from the host's /var/log (auth.log, secure, or the
+# journal in /var/log/journal), mounted read-only.
+ssh:
+  source: ${NETMORE_SSH_SOURCE:-auto}
+
+origin:
+  # Mount MaxMind databases into /usr/share/GeoIP to enable these.
+  geoip_city_db: ${NETMORE_GEOIP_CITY_DB:-}
+  geoip_asn_db: ${NETMORE_GEOIP_ASN_DB:-}
+
+# With no targets here, NETMORE_NTFY_TOPIC (and NETMORE_NTFY_URL,
+# NETMORE_NTFY_TOKEN) send alerts to ntfy.
+notify:
+  min_severity: ${NETMORE_NOTIFY_MIN_SEVERITY:-medium}
+
+# The image has no fail2ban-client: the container appends bans to
+# /var/log/netmore/bans.log, bind-mounted from the host, and the host's
+# fail2ban acts on them through the shipped netmore jail
+# (`make install-fail2ban` on the host).
+fail2ban:
+  enabled: ${NETMORE_FAIL2BAN:-false}
+  mode: log
+
+# CrowdSec LAPI (on the host: http://127.0.0.1:8080; in Kubernetes the
+# LAPI service). Machine credentials from `cscli machines add netmore`.
+crowdsec:
+  enabled: ${NETMORE_CROWDSEC:-false}
+  url: ${NETMORE_CROWDSEC_URL:-http://127.0.0.1:8080}
+  login: ${NETMORE_CROWDSEC_LOGIN:-}
+  password: ${NETMORE_CROWDSEC_PASSWORD:-}
+  # Parser whitelists are on the host, not in the image.
+  whitelists: "-"
+
+log:
+  level: ${NETMORE_LOG_LEVEL:-info}
+  format: ${NETMORE_LOG_FORMAT:-text}
