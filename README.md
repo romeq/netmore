@@ -13,7 +13,11 @@ scanner it sees:
 
 It also monitors SSH access (every successful login, brute force, pre-auth probes),
 correlates the two ("login from an address that scanned you an hour ago"), sends
-notifications (ntfy.sh by default) and blocks hostile sources through fail2ban.
+notifications (ntfy.sh by default) and blocks hostile sources through fail2ban, CrowdSec
+or any firewall command. It is built to run on top of whatever else the server runs –
+UFW, firewalld, CrowdSec, Docker, Kubernetes, log shippers – without touching their
+configuration, and `netmore doctor` says when their configuration stops NetMore from
+working (see [Running alongside other software](#running-alongside-other-software)).
 
 ```
 [HIGH] Scan from 192.168.155.3: TCP SYN scan (-sS), service/version detection (-sV), OS detection (-O) (2 open of 2000 probed)
@@ -136,7 +140,13 @@ sudo make install
 ```
 
 `make install` puts the binary in `/usr/local/bin`, the example config in
-`/etc/netmore/netmore.yaml` (if none exists) and the systemd unit in place. Then set a
+`/etc/netmore/netmore.yaml` (if none exists), the systemd unit and a tmpfiles.d entry in
+`/usr/local/lib/systemd/system` and `/usr/local/lib/tmpfiles.d` (vendor locations, so
+your own changes live in `/etc`), a logrotate config in `/etc/logrotate.d`, and the
+example files for Kubernetes, Podman and log shippers in `/usr/local/share/doc/netmore`.
+It ends by running `netmore doctor`. `PREFIX`, `BINDIR`, `SYSCONFDIR` and `DATADIR`
+change the layout (the unit's paths follow; prefixes other than `/usr` and `/usr/local`
+put systemd files under `/etc`), and `DESTDIR` stages a package root. Then set a
 notification target and start it:
 
 ```bash
@@ -153,13 +163,76 @@ sudo systemctl enable --now netmore
 
 `make dist` builds `linux-amd64` and `linux-arm64` binaries in a Go container.
 
-### fail2ban
+**Your changes are never overwritten.** Every file the install targets put in place is
+handled like a package manager's configuration file: a copy of what was installed is kept
+in `/usr/local/share/netmore/dist`, and a later install replaces a file only if it is
+still unchanged. A file you edited (or one that is a symlink, e.g. managed by Ansible or
+Puppet) is kept, and the install says where the new version is:
 
-NetMore does not touch the firewall itself; fail2ban owns ban time, unbanning, recidive
-and the firewall backend. Install the shipped jail and filter:
+```
+netmore install: kept /etc/logrotate.d/netmore (changed locally); the new version is /usr/local/share/netmore/dist/etc/logrotate.d/netmore — compare with: diff -u /etc/logrotate.d/netmore /usr/local/share/netmore/dist/etc/logrotate.d/netmore
+```
+
+Installs made by earlier versions are recognised: their unit in `/etc/systemd/system` is
+removed if unchanged (and `systemctl enable` is redone for the new location), otherwise
+kept with a note that it now overrides the shipped unit.
+
+`sudo make uninstall` stops and removes the service and the files it installed, but keeps
+the configuration, the event store, the ban log, the `netmore` user and every file you
+changed. The fail2ban integration stays until `sudo make uninstall-fail2ban`, which keeps
+it too while `/etc/fail2ban/jail.d/netmore.local` exists (removing the filter would stop
+fail2ban from loading your jail) and finishes with `fail2ban-client -t`.
+
+### systemd service
+
+The unit is `Type=notify`: `systemctl start` returns once capture and log following are
+running, and `systemctl status netmore` shows what NetMore is doing:
+
+```
+     Active: active (running) since Thu 2026-11-19 08:53:06 UTC; 2h ago
+     Status: "capturing on eth0: 1843022 packets, 3 sessions, 0 dropped"
+```
+
+- **Watchdog.** `WatchdogSec=2min`. NetMore pings systemd only while its capture loop
+  keeps turning, so a stuck pipeline is aborted and restarted (`Restart=on-failure`),
+  with a dump of every goroutine in the journal (`journalctl -u netmore`).
+- **Sandbox.** It runs as root, but limited to the capabilities it needs
+  (`CAP_NET_RAW`, `CAP_NET_ADMIN`, and `CAP_DAC_READ_SEARCH` for auth logs owned by
+  `syslog:adm`). The filesystem is read-only except `/var/lib/netmore`,
+  `/var/log/netmore` and the fail2ban socket, and devices, kernel tunables, namespaces and
+  system calls are restricted. `systemd-analyze security netmore` rates it 2.7 ("OK").
+  `fail2ban-client`, `journalctl`, `ban.command` and `command` notifiers run under the
+  same limits; put overrides in `sudo systemctl edit netmore` (a drop-in, which upgrades
+  never touch).
+- **Environment.** `/etc/netmore/netmore.env` (optional) is read for `${VAR}`
+  references in the config, e.g. `NTFY_TOKEN=…`.
+- **Stopping** flushes running scans as reports and delivers pending notifications
+  (`TimeoutStopSec=30s`).
+- **Logs.** `/var/lib/netmore/events.jsonl` and `/var/log/netmore/bans.log` are rotated
+  monthly by `/etc/logrotate.d/netmore` (`copytruncate`, so NetMore needs no signal).
+  A tmpfiles.d entry recreates `/var/log/netmore/bans.log` at boot: fail2ban refuses to
+  start – with all its jails – while a jail's log file is missing.
+- **Checks.** At startup and every hour NetMore runs the `netmore doctor` checks, logs
+  what stops it from working and notifies new problems (`doctor` in the config).
+
+### Banning
+
+NetMore does not manage firewall rules itself: it asks the blocking system the host
+already runs. Bans are triggered by the event kinds in `ban.on` (default `scan_alert`,
+`scan_report`, `ssh_bruteforce`) at or above `ban.min_severity` (default `medium`) and go
+to every enabled backend. Successful logins never cause bans. Addresses in `allowlist`,
+the host's own addresses and loopback are never banned, and neither are addresses the
+backend's own admin settings exempt: the netmore jail's `ignoreip` and CrowdSec's parser
+whitelists (both are otherwise bypassed by direct ban requests). (`fail2ban.on`,
+`fail2ban.min_severity` and `fail2ban.recheck` from earlier versions still work.)
+
+#### fail2ban
+
+fail2ban owns ban time, unbanning, recidive and the firewall backend. Install the shipped
+jail, filter and action:
 
 ```bash
-sudo make install-fail2ban && sudo systemctl reload fail2ban
+sudo make install-fail2ban && sudo fail2ban-client reload
 ```
 
 Then set `fail2ban.enabled: true`. Modes:
@@ -171,23 +244,238 @@ Then set `fail2ban.enabled: true`. Modes:
   unprivileged.
 - `both` – both of the above.
 
-The jail uses `maxretry = 1`, `bantime = 1d` and `banaction = %(banaction_allports)s`;
-adjust `contrib/fail2ban/jail.d/netmore.local` to taste. fail2ban refuses to start a jail
-whose log file is missing, so keep `/var/log/netmore/bans.log` present (the install
-targets create it).
+The jail (`/etc/fail2ban/jail.d/netmore.conf`) uses `maxretry = 1`, `bantime = 1d` and the
+distribution's `banaction_allports` (nftables on Debian, firewalld on Fedora/RHEL, …).
+Put your changes in `/etc/fail2ban/jail.d/netmore.local`, which NetMore never touches;
+an older `netmore.local` installed by NetMore is removed if unchanged, otherwise it is
+kept and now acts as your overrides.
 
-Bans are triggered by the event kinds in `fail2ban.on` (default `scan_alert`,
-`scan_report`, `ssh_bruteforce`) at or above `fail2ban.min_severity` (default `medium`).
-Successful logins never cause bans. Addresses in `allowlist`, the host's own addresses and
-loopback are never banned.
+On Docker, rootful Podman and Kubernetes hosts a ban in `INPUT` (or nftables' `input`
+hook, UFW, firewalld) does not stop traffic forwarded to published ports and NodePorts.
+`netmore doctor` detects this and prints the override, e.g. for nftables:
+
+```ini
+# /etc/fail2ban/jail.d/netmore.local
+[netmore]
+chain     = f2b-netmore
+protocol  = tcp, udp
+banaction = nftables[type=allports, chain_hook=prerouting, blocktype=drop]
+```
+
+or, without nftables, the shipped raw-table action (`banaction = netmore-iptables-raw`,
+`chain = PREROUTING`, `protocol = all`). Restart fail2ban after changing a ban action.
+Kubernetes in IPVS mode needs neither (IPVS runs after `INPUT`); Cilium handles service
+traffic in eBPF before netfilter, so block there.
+
+#### CrowdSec
+
+NetMore posts its bans to the CrowdSec Local API as a machine, so CrowdSec's bouncers
+enforce them (on this host and, with a shared LAPI, across the fleet):
+
+```bash
+sudo cscli machines add netmore --auto -f /etc/netmore/crowdsec.yaml
+```
+
+```yaml
+crowdsec:
+  enabled: true
+  credentials: /etc/netmore/crowdsec.yaml
+```
+
+Decisions last `ban.duration` (24h) and appear as scenario `netmore/<kind>`
+(`cscli decisions list`). They count as manual decisions, which CrowdSec's console only
+shares with CrowdSec Central if you enabled `share_manual_decisions`; `crowdsec.share:
+true` sends them as alerts instead (shared per `share_custom`). Use a machine of its own –
+not the agent's `local_api_credentials.yaml` – and make sure a bouncer is running
+(`netmore doctor` checks both). Containers and Kubernetes pods set `NETMORE_CROWDSEC=true`,
+`NETMORE_CROWDSEC_URL`, `NETMORE_CROWDSEC_LOGIN` and `NETMORE_CROWDSEC_PASSWORD`.
+
+#### Any other firewall
+
+`ban.command` runs a program (no shell) for every ban, with `{ip}`, `{family}` (`ipv4`,
+`ipv6`), `{kind}`, `{reason}`, `{duration}` and `{seconds}` substituted:
+
+```yaml
+ban:
+  command: [csf, -td, "{ip}", "{seconds}", "netmore {kind}"]          # CSF/LFD
+  # command: [firewall-cmd, "--add-rich-rule=rule family={family} source address={ip} drop", "--timeout={seconds}"]
+  # command: [ipset, add, netmore, "{ip}", timeout, "{seconds}", -exist]
+```
+
+Under the systemd unit the filesystem is read-only: tools that write state (CSF writes
+`/etc/csf` and `/var/lib/csf`) need `ReadWritePaths=` in `sudo systemctl edit netmore`.
 
 ### Privileges
 
 Capture needs root or `CAP_NET_RAW` + `CAP_NET_ADMIN`; reading auth logs needs root or the
-`adm` group; `fail2ban` `client` mode needs root. The systemd unit runs as root with a
-read-only filesystem except NetMore's state/log directories and the fail2ban socket. To
-run unprivileged, grant the capabilities to the binary, add the user to `adm`, and use
-fail2ban `log` mode.
+`adm` group (the journal: `systemd-journal`); `fail2ban` `client` mode needs root. The
+systemd unit runs as a restricted root (see above). To run without root:
+
+```bash
+sudo make install-unprivileged && sudo systemctl restart netmore
+```
+
+This creates a `netmore` system user in `adm` and `systemd-journal`
+(`/usr/local/lib/sysusers.d/netmore.conf`), lets it read `/etc/netmore`, hands the
+tmpfiles.d entry for the ban log to it (`/etc/tmpfiles.d/netmore.conf`), and adds a drop-in
+(`/etc/systemd/system/netmore.service.d/unprivileged.conf`) that runs the service as that
+user with only the two capture capabilities; systemd hands `/var/lib/netmore` and
+`/var/log/netmore` over to it. Set `fail2ban.mode: log` first. Delete the drop-in and
+restart to run as root again.
+
+### Docker
+
+The image watches the host it runs on, so it shares the host's network stack and reads
+the host's logs:
+
+```bash
+echo "NETMORE_NTFY_TOPIC=netmore-$(openssl rand -hex 8)" > netmore.env
+```
+
+```bash
+docker compose up -d
+```
+
+```bash
+docker compose exec netmore netmore stats
+```
+
+[`compose.yaml`](compose.yaml) runs it with `network_mode: host`, a read-only root
+filesystem and only `NET_RAW`, `NET_ADMIN` and `DAC_READ_SEARCH`, and mounts:
+
+| Host | Container | Why |
+|---|---|---|
+| `/var/log` (read-only) | `/var/log` | `auth.log` / `secure`, or the journal in `/var/log/journal` |
+| `/etc/machine-id` (read-only) | `/etc/machine-id` | `journalctl` finds the host's journal by its machine ID; without it, journald hosts show no SSH activity |
+| `/etc/localtime` (read-only) | `/etc/localtime` | syslog and ban-log timestamps are local time |
+| `/var/log/netmore` | `/var/log/netmore` | the ban log for the host's fail2ban |
+| volume `data` | `/var/lib/netmore` | the event store |
+
+Hosts with only a volatile journal (`/run/log/journal`), MaxMind databases and your own
+config file have commented-out mounts in `compose.yaml`; remove the `/etc/machine-id`
+mount on hosts without systemd.
+
+The image's default config ([`contrib/docker/netmore.yaml`](contrib/docker/netmore.yaml))
+takes its settings from `netmore.env`:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `NETMORE_NTFY_TOPIC`, `NETMORE_NTFY_URL`, `NETMORE_NTFY_TOKEN` | – | ntfy alerts |
+| `NETMORE_INTERFACES` | default-route interface | YAML list, e.g. `[eth0]`. Avoid `[any]`: it also captures every container bridge |
+| `NETMORE_ALLOWLIST` | – | YAML list, e.g. `[192.0.2.0/24, 203.0.113.7]` |
+| `NETMORE_FAIL2BAN` | `false` | `true` writes bans to `/var/log/netmore/bans.log` |
+| `NETMORE_CROWDSEC`, `NETMORE_CROWDSEC_URL`, `NETMORE_CROWDSEC_LOGIN`, `NETMORE_CROWDSEC_PASSWORD` | `false`, `http://127.0.0.1:8080` | bans through a CrowdSec LAPI |
+| `NETMORE_HOSTNAME` | host's name | name in notifications |
+| `NETMORE_SSH_SOURCE` | `auto` | `auto`, `file` or `journald` |
+| `NETMORE_NOTIFY_MIN_SEVERITY` | `medium` | |
+| `NETMORE_GEOIP_CITY_DB`, `NETMORE_GEOIP_ASN_DB` | – | paths under a mounted `/usr/share/GeoIP` |
+| `NETMORE_LOG_LEVEL`, `NETMORE_LOG_FORMAT` | `info`, `text` | |
+
+For anything else (other notifiers, detection tuning) mount your own file over
+`/etc/netmore/netmore.yaml`; it can still reference variables from `netmore.env`.
+
+The image has no `fail2ban-client`, so fail2ban runs on the host in `log` mode: run
+`sudo make install-fail2ban` there, set `NETMORE_FAIL2BAN=true`, and the host's `netmore`
+jail bans whatever the container writes to `/var/log/netmore/bans.log`.
+
+`make docker` builds `netmore:<version>`. The image also runs the other commands, e.g.
+offline analysis:
+
+```bash
+docker run --rm -v "$PWD:/data:ro" netmore analyze -r /data/capture.pcap --summary
+```
+
+On SELinux hosts the compose file disables labelling for the container
+(`label=disable`) rather than relabelling `/var/log`, whose labels other services depend
+on.
+
+### Podman
+
+[`contrib/podman/netmore.container`](contrib/podman/netmore.container) is a Quadlet unit
+for RHEL, Fedora and other Podman hosts: the same host network, capabilities and mounts
+as the compose file, `SecurityLabelDisable=true`, and settings from
+`/etc/netmore/netmore.env` (create it first; Podman refuses to start without it). Copy
+it to `/etc/containers/systemd/` and `systemctl daemon-reload`.
+
+### Kubernetes
+
+[`contrib/kubernetes/netmore.yaml`](contrib/kubernetes/netmore.yaml) runs NetMore as a
+DaemonSet on every node (control plane included): `hostNetwork`, the node's `/var/log`,
+journal machine ID and time zone, `/var/lib/netmore` and `/var/log/netmore` on the node,
+and only `NET_RAW`, `NET_ADMIN` and `DAC_READ_SEARCH`. The namespace is labelled for
+privileged pods (Pod Security Admission). Settings come from the `netmore-settings`
+ConfigMap and an optional `netmore-env` Secret with the same `NETMORE_*` variables. Bans
+go to the node's fail2ban in `log` mode, or to an in-cluster CrowdSec LAPI. Pod and
+service networks that probe nodes legitimately (Prometheus, health checks) belong in
+`NETMORE_ALLOWLIST`; MetalLB or kube-vip addresses that are not on an interface belong in
+`local_addresses`.
+
+### Log shippers
+
+`/var/lib/netmore/events.jsonl` holds every event as one JSON object per line (`id`,
+`time`, `kind`, `severity`, `host`, `source`, `title`, `summary`, `details`, `origin`,
+`actions`, `scan`, `ssh`; a few KB each). [`contrib/logging`](contrib/logging) has
+ready configurations – each validated with the shipper itself where it has a checker:
+
+| Shipper | File |
+|---|---|
+| Filebeat, Elastic Agent | [`filebeat.yml`](contrib/logging/filebeat.yml) |
+| Fluent Bit | [`fluent-bit.yaml`](contrib/logging/fluent-bit.yaml) |
+| Fluentd, fluent-package, td-agent | [`fluentd.conf`](contrib/logging/fluentd.conf) |
+| Vector | [`vector.yaml`](contrib/logging/vector.yaml) |
+| Grafana Alloy (Promtail's successor), Loki | [`config.alloy`](contrib/logging/config.alloy) |
+| OpenTelemetry Collector | [`otelcol.yaml`](contrib/logging/otelcol.yaml) |
+| Splunk Universal Forwarder | [`splunk-inputs.conf`](contrib/logging/splunk-inputs.conf), [`splunk-props.conf`](contrib/logging/splunk-props.conf) |
+| Datadog Agent | [`datadog.yaml`](contrib/logging/datadog.yaml) |
+| Wazuh / OSSEC | [`wazuh-ossec.conf`](contrib/logging/wazuh-ossec.conf), [`wazuh-rules.xml`](contrib/logging/wazuh-rules.xml) |
+| rsyslog, syslog-ng (to a SIEM) | [`rsyslog.conf`](contrib/logging/rsyslog.conf), [`syslog-ng.conf`](contrib/logging/syslog-ng.conf) |
+| Amazon CloudWatch agent | [`cloudwatch.json`](contrib/logging/cloudwatch.json) |
+| Google Cloud Ops Agent | [`google-ops-agent.yaml`](contrib/logging/google-ops-agent.yaml) |
+
+Vector, Alloy, the OpenTelemetry Collector, Fluentd, the Datadog Agent, Splunk UF and
+Ubuntu's rsyslog run as their own users, which cannot read `/var/lib/netmore` (mode
+0750). `netmore doctor` notices a shipper configured for NetMore's events that cannot read
+them and prints the `setfacl` commands that grant it access (including a default ACL, so
+rotated files stay readable). With `log.format: json` NetMore's own log lines in the
+journal are JSON too, for shippers that read the journal.
+
+## Running alongside other software
+
+NetMore never edits another program's configuration. Instead, `netmore doctor` (run by
+`make install`, at startup and hourly by the service) checks the software around it and
+reports what stops NetMore from working, naming the file or service responsible and the
+fix:
+
+```bash
+sudo netmore doctor
+```
+
+```
+WARN  fail2ban   The netmore jail is disabled by /etc/fail2ban/jail.d/zz-local.local (enabled = false), so NetMore's bans fail.  [fail2ban.jail-missing]
+      fix: Set enabled = true in the [netmore] section of /etc/fail2ban/jail.d/zz-local.local, or remove that line.
+```
+
+It exits 1 when it finds a problem (`-json` for machine-readable output). The service
+logs each problem as a warning and sends one `setup_warning` notification for new ones;
+an unchanged problem is notified again after a week at the earliest, and a network check
+must fail twice in a row first. What it checks:
+
+| Software | Checks |
+|---|---|
+| fail2ban | installed and running; the netmore jail exists (or which file disables it); its log file exists (fail2ban will not start without it); `maxretry`, `logpath` and `backend` that ignore NetMore's ban log; actions that only notify; a ban action whose tool (iptables, nft) or service (UFW, firewalld) is missing; the socket hidden from the sandbox; a short `bantime`. `fail2ban-client -d` shows the effective jail, the INI files show who set what |
+| UFW, firewalld, nftables, iptables, CSF, Shorewall | bans on a firewall that is off; `nftables.service` with `flush ruleset`, firewalld's iptables backend, CSF, Shorewall and saved iptables rules that wipe fail2ban's rules on reload; UFW's outgoing policy when alerts cannot get out |
+| Docker, Podman, Kubernetes (kube-proxy iptables/IPVS, Cilium, Calico, k3s, RKE2, microk8s) | bans that do not reach forwarded traffic; XDP programs in front of packet capture; capture interfaces off the default route (`docker0`, `cni0`, `kube-ipvs0` are never picked automatically) |
+| CrowdSec | the LAPI login; a bouncer that actually pulls decisions; the firewall bouncer's `iptables_chains`/`nftables_hooks` on forwarding hosts (`*.yaml.local` included); reuse of the agent's credentials |
+| sshd, rsyslog, syslog-ng, journald | an auth log nobody writes any more (syslog removed, forwarding only); no log source at all; journal permissions and `Storage=none`; `LogLevel QUIET`; a `SyslogFacility` that writes elsewhere |
+| Tailscale SSH, Teleport, Google Cloud IAP | SSH that bypasses sshd; IAP's shared source range missing from the allowlist |
+| Outbound proxies and egress firewalls | every notifier endpoint is reachable (through `HTTPS_PROXY` when set; put it in `/etc/netmore/netmore.env`) |
+| logrotate | another config that also rotates NetMore's files (logrotate stops on duplicates); NetMore's config removed |
+| Log shippers | a shipper configured for NetMore's events whose service user cannot read them |
+| systemd | a full copy of the unit in `/etc/systemd/system` that shadows the installed one |
+
+Inside a container (Docker, a Kubernetes pod) the host's services are out of sight, so
+only capture, SSH sources, CrowdSec and notifier checks run; a system container that
+boots systemd (LXC on Proxmox) is checked like a host.
 
 ## Configuration
 
@@ -208,7 +496,11 @@ The most important settings:
 | `ssh.source` | auto | `auto` (existing files, else journald), `file`, `journald` |
 | `notify.min_severity` | medium | lower-severity events are stored, not sent |
 | `notify.cooldown` | 10m | one notification per (kind, source) per cooldown; logins always sent |
+| `ban.on`, `ban.min_severity` | scan and brute-force events, medium | which events ban their source |
 | `fail2ban.enabled` | false | ban through fail2ban |
+| `crowdsec.enabled` | false | ban through a CrowdSec LAPI |
+| `ban.command` | – | ban by running a program (CSF, firewalld, ipset, …) |
+| `doctor.interval` | 1h | how often the service checks the software around it |
 | `store.path` | `/var/lib/netmore/events.jsonl` | event log used by `stats` and `show` |
 
 ### Notifications
@@ -274,6 +566,7 @@ each platform's limit. Delivery is asynchronous with three attempts.
 | `ssh_probe` | low; medium if Nmap or part of a scan | only if `min_severity` allows |
 | `ssh_logout` | info | stored only |
 | `ban` | that of the triggering event | stored only (the trigger's notification says "banned") |
+| `setup_warning` – other software or settings stop NetMore from working | medium | yes, once per new problem |
 
 ## Commands
 
@@ -301,9 +594,12 @@ netmore show 198.51.100.23
 `stats` aggregates the event store (event kinds, top sources, techniques, tools, open ports
 seen by scanners, SSH users tried, countries, logins, bans). `show` prints the stored
 reconstruction for a source address or event ID (`-all` for every match).
-`test-notify` sends a sample alert to every target; `check-config` validates the file.
+`test-notify` sends a sample alert to every target; `check-config` validates the file;
+`doctor` checks the software around NetMore (see
+[Running alongside other software](#running-alongside-other-software)).
 
-The event store is append-only JSON lines; rotate it with logrotate's `copytruncate`.
+The event store is append-only JSON lines; the installed logrotate config rotates it
+with `copytruncate`.
 
 ## Verification
 
@@ -324,7 +620,7 @@ and NetMore's report showed the same, delivered to a local ntfy server.
 - `-sW` is indistinguishable from `-sA` on the wire and is reported as ACK/Window.
 - Idle scans (`-sI`) appear to come from the zombie host; decoys (`-D`) are grouped, but
   the spoofed addresses can be innocent – consider adding them to the allowlist or using
-  `fail2ban.on` without `scan_alert` on networks where this matters.
+  `ban.on` without `scan_alert` on networks where this matters.
 - Fragmented probes (`-f`), SCTP scans (`-sY`/`-sZ`) and nmap's IPv6 OS-detection probe
   set are not specifically recognised (IPv6 port scans are).
 - `-T3`, `-T4` and `-T5` overlap; they are reported as a probe rate.
@@ -345,12 +641,19 @@ internal/capture    libpcap live capture, pure-Go pcap/pcapng reader, decoder
 internal/scan       probe classification, nmap signatures, sessions, report and rendering
 internal/sshmon     sshd log parsing, brute-force tracking, file/journald followers
 internal/engine     correlation, severity, bans, enrichment, storage, notification
+internal/ban        ban manager and the command backend
+internal/crowdsec   CrowdSec LAPI backend
+internal/doctor     checks of the software around NetMore (`netmore doctor`)
+internal/hostnet    default-route interfaces, virtual/VPN interface names, XDP detection
 internal/notify     dispatcher and notifiers (ntfy, chat, push, incident tools, Apprise, command)
-internal/jail       fail2ban integration
+internal/jail       fail2ban backend and `fail2ban-client -d` parser
 internal/origin     reverse DNS and MaxMind GeoIP/ASN lookup
 internal/event      event model and JSONL store
 internal/config     YAML config with defaults and validation
-contrib/            fail2ban filter and jail, systemd unit
+internal/sdnotify   systemd readiness, status and watchdog notifications
+contrib/            fail2ban jail, filter and action; systemd unit, drop-in, tmpfiles, sysusers;
+                    logrotate; Docker config; Podman Quadlet; Kubernetes DaemonSet; log shippers;
+                    install/conffile.sh (keeps locally changed files on install and upgrade)
 ```
 
 ```bash
