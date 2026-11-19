@@ -43,8 +43,50 @@ fail2ban:
 	if tg.Topic != "secret-topic" || tg.Token != "fallback" || tg.Type != "" {
 		t.Errorf("target %+v", tg)
 	}
-	if !c.Fail2ban.Enabled || c.Fail2ban.Mode != "log" || c.Fail2ban.Jail != "netmore" || len(c.Fail2ban.On) != 3 {
-		t.Errorf("fail2ban %+v", c.Fail2ban)
+	if !c.Fail2ban.Enabled || c.Fail2ban.Mode != "log" || c.Fail2ban.Jail != "netmore" || len(c.Ban.On) != 3 {
+		t.Errorf("fail2ban %+v, ban %+v", c.Fail2ban, c.Ban)
+	}
+	if !c.BanEnabled() || c.Ban.Duration != 24*time.Hour || c.Ban.Recheck != 10*time.Minute || c.Ban.MinSeverity != "medium" {
+		t.Errorf("ban %+v", c.Ban)
+	}
+}
+
+// fail2ban.on, fail2ban.min_severity and fail2ban.recheck predate the ban
+// section and keep working.
+func TestLegacyFail2banTriggers(t *testing.T) {
+	load := func(y string) *Config {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "netmore.yaml")
+		os.WriteFile(path, []byte(y), 0o600)
+		c, err := Load(path, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	c := load("fail2ban:\n  on: [ssh_bruteforce]\n  min_severity: high\n  recheck: 1h\n")
+	if len(c.Ban.On) != 1 || c.Ban.On[0] != "ssh_bruteforce" || c.Ban.MinSeverity != "high" || c.Ban.Recheck != time.Hour {
+		t.Errorf("legacy keys not used: %+v", c.Ban)
+	}
+	c = load("fail2ban:\n  on: [ssh_bruteforce]\nban:\n  on: [scan_report]\n  min_severity: low\n")
+	if len(c.Ban.On) != 1 || c.Ban.On[0] != "scan_report" || c.Ban.MinSeverity != "low" {
+		t.Errorf("ban section should win: %+v", c.Ban)
+	}
+	c = load("ban:\n  on: []\n")
+	if c.Ban.On == nil || len(c.Ban.On) != 0 {
+		t.Errorf("explicit empty list must disable bans: %+v", c.Ban.On)
+	}
+	if c.BanEnabled() {
+		t.Error("no backend configured")
+	}
+	c = load("ban:\n  command: [csf, -td, \"{ip}\", \"{seconds}\"]\n")
+	if !c.BanEnabled() || len(c.Ban.On) != 3 {
+		t.Errorf("command backend: %+v", c.Ban)
+	}
+	path := filepath.Join(t.TempDir(), "bad.yaml")
+	os.WriteFile(path, []byte("ban:\n  on: [scan_reprot]\nfail2ban:\n  mode: clinet\n"), 0o600)
+	if _, err := Load(path, true); err == nil {
+		t.Error("typos accepted")
 	}
 }
 

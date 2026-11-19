@@ -1,0 +1,74 @@
+package ban
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Command bans by running a program (no shell) with placeholders
+// substituted in each argument: {ip}, {family} (ipv4 or ipv6), {kind},
+// {reason}, {duration} (e.g. 24h0m0s) and {seconds}. It covers firewalls
+// NetMore has no dedicated backend for, e.g.
+//
+//	[csf, -td, "{ip}", "{seconds}", "netmore {kind}"]
+type Command struct {
+	argv    []string
+	timeout time.Duration
+}
+
+func NewCommand(argv []string, timeout time.Duration) (*Command, error) {
+	if len(argv) == 0 || argv[0] == "" {
+		return nil, errors.New("ban.command: empty command")
+	}
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	return &Command{argv: argv, timeout: timeout}, nil
+}
+
+func (c *Command) Name() string { return "ban command " + c.argv[0] }
+
+func (c *Command) Close() {}
+
+func (c *Command) Args(r Request) []string {
+	family := "ipv4"
+	if r.IP.Unmap().Is6() {
+		family = "ipv6"
+	}
+	rep := strings.NewReplacer(
+		"{ip}", r.IP.Unmap().String(),
+		"{family}", family,
+		"{kind}", r.Kind,
+		"{reason}", strings.NewReplacer("\n", " ", "\r", " ").Replace(r.Reason),
+		"{duration}", r.Duration.String(),
+		"{seconds}", strconv.FormatInt(int64(r.Duration/time.Second), 10),
+	)
+	out := make([]string, len(c.argv))
+	for i, a := range c.argv {
+		out[i] = rep.Replace(a)
+	}
+	return out
+}
+
+func (c *Command) Ban(ctx context.Context, r Request) error {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	args := c.Args(r)
+	out, err := exec.CommandContext(ctx, args[0], args[1:]...).CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if len(msg) > 200 {
+			msg = msg[:200] + "…"
+		}
+		if msg != "" {
+			return fmt.Errorf("%s: %w: %s", c.argv[0], err, msg)
+		}
+		return fmt.Errorf("%s: %w", c.argv[0], err)
+	}
+	return nil
+}

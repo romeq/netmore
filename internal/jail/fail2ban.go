@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"netmore/internal/ban"
 )
 
 type Config struct {
@@ -18,20 +20,79 @@ type Config struct {
 	Jail    string `yaml:"jail"`
 	Client  string `yaml:"client"`
 	LogPath string `yaml:"log_path"`
-	// Recheck suppresses repeated ban calls for the same address.
+	// Deprecated: use ban.recheck. Still read when ban.recheck is unset.
 	Recheck time.Duration `yaml:"recheck"`
 }
 
 // Jail bans addresses through fail2ban, either immediately with
 // `fail2ban-client set <jail> banip <ip>` ("client"), by appending a line to
-// a log that the shipped netmore jail watches ("log"), or both.
+// a log that the shipped netmore jail watches ("log"), or both. The jail's
+// bantime decides how long a ban lasts.
 type Jail struct {
-	cfg    Config
-	run    func(ctx context.Context, name string, args ...string) ([]byte, error)
-	mu     sync.Mutex
-	logf   *os.File
-	banned map[netip.Addr]time.Time
-	pid    int
+	cfg  Config
+	run  func(ctx context.Context, name string, args ...string) ([]byte, error)
+	mu   sync.Mutex
+	logf *os.File
+	pid  int
+
+	// The jail's ignoreip, read from `fail2ban-client -d`. fail2ban applies
+	// it to log lines but not to `banip`, so NetMore checks it itself.
+	ignoreMu   sync.Mutex
+	ignore     []netip.Prefix
+	ignoreAt   time.Time
+	refreshing bool
+}
+
+// ignoreRefresh is how long a read of the jail's ignoreip is reused.
+const ignoreRefresh = 10 * time.Minute
+
+// RefreshIgnore reads the jail's ignoreip now (about a second: fail2ban
+// parses its whole configuration). NetMore calls it at startup; later
+// refreshes run in the background so bans are never delayed.
+func (j *Jail) RefreshIgnore(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	out, err := j.run(ctx, j.cfg.Client, "-d")
+	j.ignoreMu.Lock()
+	defer j.ignoreMu.Unlock()
+	j.ignoreAt, j.refreshing = time.Now(), false
+	if err != nil {
+		return // keep what we had: fail2ban may be restarting
+	}
+	j.ignore = nil
+	if dj := ParseDump(out)[j.cfg.Jail]; dj != nil {
+		j.ignore = parseIgnoreIP(dj.IgnoreIP)
+	}
+}
+
+func (j *Jail) ignored(ip netip.Addr) (netip.Prefix, bool) {
+	j.ignoreMu.Lock()
+	defer j.ignoreMu.Unlock()
+	if time.Since(j.ignoreAt) > ignoreRefresh && !j.refreshing {
+		j.refreshing = true
+		go j.RefreshIgnore(context.Background())
+	}
+	ip = ip.Unmap()
+	for _, p := range j.ignore {
+		if p.Contains(ip) {
+			return p, true
+		}
+	}
+	return netip.Prefix{}, false
+}
+
+// parseIgnoreIP keeps the address and CIDR entries of an ignoreip list
+// (fail2ban also accepts host names, which NetMore does not resolve).
+func parseIgnoreIP(list []string) []netip.Prefix {
+	var out []netip.Prefix
+	for _, s := range list {
+		if p, err := netip.ParsePrefix(s); err == nil {
+			out = append(out, p.Masked())
+		} else if a, err := netip.ParseAddr(s); err == nil {
+			out = append(out, netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen()))
+		}
+	}
+	return out
 }
 
 func New(cfg Config) (*Jail, error) {
@@ -47,15 +108,12 @@ func New(cfg Config) (*Jail, error) {
 	if cfg.LogPath == "" {
 		cfg.LogPath = "/var/log/netmore/bans.log"
 	}
-	if cfg.Recheck <= 0 {
-		cfg.Recheck = 10 * time.Minute
-	}
 	switch cfg.Mode {
 	case "client", "log", "both":
 	default:
 		return nil, fmt.Errorf("fail2ban mode %q: want client, log or both", cfg.Mode)
 	}
-	j := &Jail{cfg: cfg, banned: map[netip.Addr]time.Time{}, pid: os.Getpid(), run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
+	j := &Jail{cfg: cfg, pid: os.Getpid(), run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		return exec.CommandContext(ctx, name, args...).CombinedOutput()
 	}}
 	if cfg.Mode != "client" {
@@ -71,7 +129,7 @@ func New(cfg Config) (*Jail, error) {
 	return j, nil
 }
 
-func (j *Jail) Name() string { return j.cfg.Jail }
+func (j *Jail) Name() string { return "fail2ban jail " + j.cfg.Jail }
 
 func (j *Jail) Close() {
 	if j.logf != nil {
@@ -83,27 +141,14 @@ func clean(s string) string {
 	return strings.NewReplacer("\n", " ", "\r", " ", `"`, "'").Replace(s)
 }
 
-// Ban asks fail2ban to ban ip. It returns false without error when ip was
-// already handled within the recheck interval.
-func (j *Jail) Ban(ctx context.Context, ip netip.Addr, kind, reason string) (bool, error) {
-	j.mu.Lock()
-	if t, ok := j.banned[ip]; ok && time.Since(t) < j.cfg.Recheck {
-		j.mu.Unlock()
-		return false, nil
+// Ban asks fail2ban to ban r.IP, unless the jail's ignoreip covers it.
+func (j *Jail) Ban(ctx context.Context, r ban.Request) error {
+	if p, ok := j.ignored(r.IP); ok {
+		return fmt.Errorf("%w by %s (ignoreip %s)", ban.ErrIgnored, j.Name(), p)
 	}
-	j.banned[ip] = time.Now()
-	if len(j.banned) > 50000 {
-		for k, t := range j.banned {
-			if time.Since(t) > j.cfg.Recheck {
-				delete(j.banned, k)
-			}
-		}
-	}
-	j.mu.Unlock()
-
 	var errs []string
 	if j.logf != nil {
-		line := fmt.Sprintf("%s netmore[%d]: BAN %s kind=%s reason=\"%s\"\n", time.Now().Format("2006-01-02 15:04:05"), j.pid, ip, kind, clean(reason))
+		line := fmt.Sprintf("%s netmore[%d]: BAN %s kind=%s reason=\"%s\"\n", time.Now().Format("2006-01-02 15:04:05"), j.pid, r.IP, r.Kind, clean(r.Reason))
 		j.mu.Lock()
 		_, err := j.logf.WriteString(line)
 		j.mu.Unlock()
@@ -113,17 +158,14 @@ func (j *Jail) Ban(ctx context.Context, ip netip.Addr, kind, reason string) (boo
 	}
 	if j.cfg.Mode != "log" {
 		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		out, err := j.run(ctx, j.cfg.Client, "set", j.cfg.Jail, "banip", ip.String())
+		out, err := j.run(ctx, j.cfg.Client, "set", j.cfg.Jail, "banip", r.IP.String())
 		cancel()
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v: %s", j.cfg.Client, err, strings.TrimSpace(string(out))))
 		}
 	}
 	if len(errs) > 0 {
-		j.mu.Lock()
-		delete(j.banned, ip)
-		j.mu.Unlock()
-		return false, fmt.Errorf("ban %s: %s", ip, strings.Join(errs, "; "))
+		return fmt.Errorf("ban %s: %s", r.IP, strings.Join(errs, "; "))
 	}
-	return true, nil
+	return nil
 }

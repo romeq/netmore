@@ -9,6 +9,9 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
+
+	"netmore/internal/ban"
 )
 
 func TestClientAndLogModes(t *testing.T) {
@@ -23,15 +26,15 @@ func TestClientAndLogModes(t *testing.T) {
 		calls = append(calls, append([]string{name}, args...))
 		return []byte("1"), nil
 	}
+	j.RefreshIgnore(context.Background())
 	ip := netip.MustParseAddr("198.51.100.23")
-	ok, err := j.Ban(context.Background(), ip, "scan_alert", "TCP SYN scan \"-sS\"\nnext")
-	if !ok || err != nil {
-		t.Fatalf("ok=%v err=%v", ok, err)
+	if err := j.Ban(context.Background(), ban.Request{IP: ip, Kind: "scan_alert", Reason: "TCP SYN scan \"-sS\"\nnext"}); err != nil {
+		t.Fatal(err)
 	}
-	if ok, _ := j.Ban(context.Background(), ip, "scan_report", "again"); ok {
-		t.Error("second ban within recheck should be skipped")
+	if j.Name() != "fail2ban jail netmore" {
+		t.Errorf("name %q", j.Name())
 	}
-	if len(calls) != 1 || strings.Join(calls[0], " ") != "fail2ban-client set netmore banip 198.51.100.23" {
+	if len(calls) != 2 || strings.Join(calls[0], " ") != "fail2ban-client -d" || strings.Join(calls[1], " ") != "fail2ban-client set netmore banip 198.51.100.23" {
 		t.Errorf("calls: %v", calls)
 	}
 	b, _ := os.ReadFile(logPath)
@@ -47,15 +50,42 @@ func TestClientAndLogModes(t *testing.T) {
 
 func TestClientFailureIsReported(t *testing.T) {
 	j, _ := New(Config{Mode: "client"})
+	j.ignoreAt = time.Now() // no ignoreip lookup in this test
 	j.run = func(context.Context, string, ...string) ([]byte, error) {
 		return []byte("Sorry but the jail 'netmore' does not exist"), errors.New("exit status 255")
 	}
-	ip := netip.MustParseAddr("192.0.2.1")
-	if _, err := j.Ban(context.Background(), ip, "x", "y"); err == nil || !strings.Contains(err.Error(), "does not exist") {
+	r := ban.Request{IP: netip.MustParseAddr("192.0.2.1"), Kind: "x", Reason: "y"}
+	if err := j.Ban(context.Background(), r); err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Fatalf("err = %v", err)
 	}
 	j.run = func(context.Context, string, ...string) ([]byte, error) { return []byte("1"), nil }
-	if ok, err := j.Ban(context.Background(), ip, "x", "y"); !ok || err != nil {
-		t.Fatalf("retry after failure: ok=%v err=%v", ok, err)
+	if err := j.Ban(context.Background(), r); err != nil {
+		t.Fatalf("retry after failure: %v", err)
+	}
+}
+
+// `fail2ban-client set <jail> banip` ignores the jail's ignoreip, so the
+// jail backend applies it before asking.
+func TestIgnoreIPHonoured(t *testing.T) {
+	j, _ := New(Config{Mode: "client"})
+	var banips, dumps int
+	j.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if args[0] == "-d" {
+			dumps++
+			return []byte("['add', 'netmore', 'polling']\n['set', 'netmore', 'addignoreip', '127.0.0.1/8', '::1', '203.0.113.0/24', 'gw.example.com']\n"), nil
+		}
+		banips++
+		return []byte("1"), nil
+	}
+	j.RefreshIgnore(context.Background())
+	err := j.Ban(context.Background(), ban.Request{IP: netip.MustParseAddr("203.0.113.5")})
+	if !errors.Is(err, ban.ErrIgnored) || !strings.Contains(err.Error(), "ignoreip 203.0.113.0/24") || banips != 0 {
+		t.Fatalf("err=%v banips=%d", err, banips)
+	}
+	if err := j.Ban(context.Background(), ban.Request{IP: netip.MustParseAddr("198.51.100.1")}); err != nil || banips != 1 {
+		t.Fatalf("err=%v banips=%d", err, banips)
+	}
+	if dumps != 1 {
+		t.Errorf("ignoreip read %d times, want once per %s", dumps, ignoreRefresh)
 	}
 }

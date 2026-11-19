@@ -153,20 +153,34 @@ notify:
     # - type: command                 # JSON on stdin, NETMORE_* env vars
     #   command: [/usr/local/bin/netmore-alert, --json]
 
+# Which events block their source, through every enabled backend
+# (fail2ban, command). Trusted and local addresses never are.
+ban:
+  min_severity: medium
+  on: [scan_alert, scan_report, ssh_bruteforce]
+  # Don't re-issue a ban for the same address within this interval.
+  recheck: 10m
+  # Ban length for the command; fail2ban uses its jail's bantime.
+  duration: 24h
+  # Run a program for every ban (no shell). Placeholders: {ip}, {family}
+  # (ipv4/ipv6), {kind}, {reason}, {duration} (24h0m0s), {seconds}. Examples:
+  #   CSF:       [csf, -td, "{ip}", "{seconds}", "netmore {kind}"]
+  #   firewalld: [firewall-cmd, "--add-rich-rule=rule family={family} source address={ip} drop", "--timeout={seconds}"]
+  #   ipset:     [ipset, add, netmore, "{ip}", timeout, "{seconds}", -exist]
+  command: []
+  command_timeout: 15s
+
 fail2ban:
   enabled: false
   # client: `fail2ban-client set <jail> banip <ip>` (immediate, needs root)
   # log:    append to log_path, watched by contrib/fail2ban (no root needed)
   # both:   do both
+  # Addresses in the jail's ignoreip are never banned (fail2ban itself
+  # does not check ignoreip for banip).
   mode: client
   jail: netmore
   client: fail2ban-client
   log_path: /var/log/netmore/bans.log
-  # Minimum severity and event kinds that trigger a ban.
-  min_severity: medium
-  on: [scan_alert, scan_report, ssh_bruteforce]
-  # Don't re-issue a ban for the same address within this interval.
-  recheck: 10m
 
 log:
   level: info     # debug | info | warn | error

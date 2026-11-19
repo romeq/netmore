@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -10,8 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"netmore/internal/ban"
 	"netmore/internal/event"
-	"netmore/internal/jail"
 	"netmore/internal/notify"
 	"netmore/internal/origin"
 	"netmore/internal/scan"
@@ -23,7 +24,7 @@ type Options struct {
 	Log            *slog.Logger
 	Store          *event.Store
 	Dispatcher     *notify.Dispatcher
-	Jail           *jail.Jail
+	Ban            *ban.Manager
 	Origin         *origin.Resolver
 	BanMin         event.Severity
 	BanOn          map[event.Kind]bool
@@ -218,7 +219,7 @@ func (e *Engine) lookup(ctx context.Context, ip netip.Addr) event.Origin {
 }
 
 func (e *Engine) ban(ctx context.Context, ev *event.Event, ip netip.Addr, h *history) {
-	if e.opt.Jail == nil || !ip.IsValid() || !e.opt.BanOn[ev.Kind] || ev.Severity < e.opt.BanMin {
+	if e.opt.Ban == nil || !ip.IsValid() || !e.opt.BanOn[ev.Kind] || ev.Severity < e.opt.BanMin {
 		return
 	}
 	if e.opt.Trusted(ip) || e.opt.IsLocal(ip) || ip.IsLoopback() {
@@ -229,19 +230,32 @@ func (e *Engine) ban(ctx context.Context, ev *event.Event, ip netip.Addr, h *his
 		ev.Actions = append(ev.Actions, "already banned "+h.bannedAt.Format("15:04:05"))
 		return
 	}
-	ok, err := e.opt.Jail.Ban(ctx, ip, string(ev.Kind), ev.Title)
-	switch {
-	case err != nil:
-		e.opt.Log.Error("ban failed", "ip", ip, "err", err)
-		ev.Actions = append(ev.Actions, "ban failed: "+err.Error())
-	case ok:
-		h.bannedAt = time.Now()
-		ev.Actions = append(ev.Actions, "banned via fail2ban jail "+e.opt.Jail.Name())
-		e.publish(&event.Event{
-			ID: e.id("ban"), Time: time.Now(), Kind: event.Ban, Severity: ev.Severity, Host: e.opt.Hostname,
-			Source: ip.String(), Title: "Banned " + ip.String(), Summary: "Triggered by: " + ev.Title, Origin: ev.Origin,
-		}, false)
+	results, skipped := e.opt.Ban.Ban(ctx, ip, string(ev.Kind), ev.Title)
+	if skipped {
+		return
 	}
+	var done []string
+	for _, r := range results {
+		if errors.Is(r.Err, ban.ErrIgnored) {
+			ev.Actions = append(ev.Actions, "not banned: "+r.Err.Error())
+			continue
+		}
+		if r.Err != nil {
+			e.opt.Log.Error("ban failed", "ip", ip, "via", r.Backend, "err", r.Err)
+			ev.Actions = append(ev.Actions, "ban failed ("+r.Backend+"): "+r.Err.Error())
+			continue
+		}
+		done = append(done, r.Backend)
+	}
+	if len(done) == 0 {
+		return
+	}
+	h.bannedAt = time.Now()
+	ev.Actions = append(ev.Actions, "banned via "+strings.Join(done, ", "))
+	e.publish(&event.Event{
+		ID: e.id("ban"), Time: time.Now(), Kind: event.Ban, Severity: ev.Severity, Host: e.opt.Hostname,
+		Source: ip.String(), Title: "Banned " + ip.String(), Summary: "Triggered by: " + ev.Title, Origin: ev.Origin,
+	}, false)
 }
 
 func (e *Engine) publish(ev *event.Event, notifyIt bool) {

@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"netmore/internal/ban"
 	"netmore/internal/capture"
 	"netmore/internal/config"
 	"netmore/internal/engine"
@@ -116,6 +117,30 @@ func buildRoutes(cfg *config.Config) ([]notify.Route, error) {
 	return routes, nil
 }
 
+// buildBans returns nil when no ban backend is configured.
+func buildBans(cfg *config.Config) (*ban.Manager, error) {
+	var backends []ban.Backend
+	if cfg.Fail2ban.Enabled {
+		j, err := jail.New(cfg.Fail2ban.Config)
+		if err != nil {
+			return nil, err
+		}
+		j.RefreshIgnore(context.Background())
+		backends = append(backends, j)
+	}
+	if len(cfg.Ban.Command) > 0 {
+		c, err := ban.NewCommand(cfg.Ban.Command, cfg.Ban.CommandTimeout)
+		if err != nil {
+			return nil, err
+		}
+		backends = append(backends, c)
+	}
+	if len(backends) == 0 {
+		return nil, nil
+	}
+	return ban.NewManager(cfg.Ban.Recheck, cfg.Ban.Duration, backends...), nil
+}
+
 func scanConfig(cfg *config.Config) scan.Config {
 	return scan.Config{
 		MinPorts:          cfg.Detection.MinPorts,
@@ -160,12 +185,12 @@ func cmdRun(args []string) error {
 	}
 	disp := notify.NewDispatcher(routes, cfg.Notify.Cooldown, log)
 
-	var j *jail.Jail
-	if cfg.Fail2ban.Enabled {
-		if j, err = jail.New(cfg.Fail2ban.Config); err != nil {
-			return err
-		}
-		defer j.Close()
+	bans, err := buildBans(cfg)
+	if err != nil {
+		return err
+	}
+	if bans != nil {
+		defer bans.Close()
 	}
 	res, err := origin.New(origin.Config{ReverseDNS: cfg.Origin.ReverseDNS, CityDB: cfg.Origin.CityDB, ASNDB: cfg.Origin.ASNDB})
 	if err != nil {
@@ -174,7 +199,7 @@ func cmdRun(args []string) error {
 	defer res.Close()
 
 	banOn := map[event.Kind]bool{}
-	for _, k := range cfg.Fail2ban.On {
+	for _, k := range cfg.Ban.On {
 		banOn[event.Kind(k)] = true
 	}
 	eng := engine.New(engine.Options{
@@ -182,9 +207,9 @@ func cmdRun(args []string) error {
 		Log:            log,
 		Store:          store,
 		Dispatcher:     disp,
-		Jail:           j,
+		Ban:            bans,
 		Origin:         res,
-		BanMin:         cfg.Severity(cfg.Fail2ban.MinSeverity),
+		BanMin:         cfg.Severity(cfg.Ban.MinSeverity),
 		BanOn:          banOn,
 		Trusted:        trusted,
 		IsLocal:        locals.Contains,
@@ -272,7 +297,11 @@ func cmdRun(args []string) error {
 			return err
 		}
 	}
-	log.Info("netmore running", "version", version, "host", cfg.Hostname, "notifiers", len(routes), "fail2ban", cfg.Fail2ban.Enabled)
+	var banVia []string
+	if bans != nil {
+		banVia = bans.Names()
+	}
+	log.Info("netmore running", "version", version, "host", cfg.Hostname, "notifiers", len(routes), "ban", strings.Join(banVia, ", "))
 	<-ctx.Done()
 	log.Info("shutting down")
 	workers.Wait()

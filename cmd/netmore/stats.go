@@ -259,8 +259,10 @@ func cmdCheckConfig(args []string) error {
 	if ifaces == "" {
 		ifaces = "(auto)"
 	}
-	fmt.Printf("config ok\n  host: %s\n  capture: %v on %s, bpf %q\n  ssh: %v (%s)\n  store: %s\n  notifiers: %d (min severity %s)\n  fail2ban: %v (mode %s, jail %s)\n",
+	fmt.Printf("config ok\n  host: %s\n  capture: %v on %s, bpf %q\n  ssh: %v (%s)\n  store: %s\n  notifiers: %d (min severity %s)\n  fail2ban: %v (mode %s, jail %s)\n  ban command: %s\n  bans on: %s at %s or above\n",
 		cfg.Hostname, cfg.Capture.Enabled, ifaces, cfg.Capture.BPF, cfg.SSH.Enabled, cfg.SSH.Source, cfg.Store.Path,
-		len(cfg.Notify.Targets), cfg.Notify.MinSeverity, cfg.Fail2ban.Enabled, cfg.Fail2ban.Mode, cfg.Fail2ban.Jail)
+		len(cfg.Notify.Targets), cfg.Notify.MinSeverity, cfg.Fail2ban.Enabled, cfg.Fail2ban.Mode, cfg.Fail2ban.Jail,
+		orDefault(strings.Join(cfg.Ban.Command, " "), "(none)"),
+		strings.Join(cfg.Ban.On, ", "), cfg.Ban.MinSeverity)
 	return nil
 }

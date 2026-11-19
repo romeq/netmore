@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/netip"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"netmore/internal/ban"
 	"netmore/internal/event"
 	"netmore/internal/scan"
 	"netmore/internal/sshmon"
@@ -49,5 +51,39 @@ func TestLoginAfterScanIsCritical(t *testing.T) {
 	login := got[1]
 	if login.Kind != event.SSHLogin || login.Severity != event.Critical || !strings.Contains(login.Summary, "scanned the host") {
 		t.Errorf("login event: severity=%s summary=%q", login.Severity, login.Summary)
+	}
+}
+
+type fakeBackend struct {
+	name string
+	err  error
+}
+
+func (f fakeBackend) Name() string                           { return f.name }
+func (f fakeBackend) Close()                                 {}
+func (f fakeBackend) Ban(context.Context, ban.Request) error { return f.err }
+
+func TestBanActions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	store, _ := event.OpenStore(path)
+	mgr := ban.NewManager(time.Hour, time.Hour, fakeBackend{name: "a"}, fakeBackend{name: "b"}, fakeBackend{name: "c", err: errors.New("boom")})
+	e := New(Options{Hostname: "web1", Store: store, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Ban: mgr,
+		BanOn: map[event.Kind]bool{event.ScanReport: true}, BanMin: event.Medium})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { e.Run(ctx); close(done) }()
+	e.Scan(&scan.Report{ID: "s1", Final: true, Source: netip.MustParseAddr("198.51.100.23"), Start: time.Now(), End: time.Now(),
+		Techniques: []scan.TechniqueSummary{{Name: "TCP SYN scan", Flag: "-sS", Ports: 1000}}})
+	cancel()
+	<-done
+	store.Close()
+	var got []*event.Event
+	event.ReadAll(path, time.Time{}, func(ev *event.Event) { got = append(got, ev) })
+	if len(got) != 2 || got[0].Kind != event.Ban || got[1].Kind != event.ScanReport {
+		t.Fatalf("events %+v", got)
+	}
+	acts := strings.Join(got[1].Actions, " | ")
+	if acts != "ban failed (c): boom | banned via a, b" {
+		t.Errorf("actions %q", acts)
 	}
 }

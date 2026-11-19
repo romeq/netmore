@@ -29,8 +29,21 @@ type Config struct {
 	Origin         Origin    `yaml:"origin"`
 	Store          Store     `yaml:"store"`
 	Notify         Notify    `yaml:"notify"`
+	Ban            Ban       `yaml:"ban"`
 	Fail2ban       Fail2ban  `yaml:"fail2ban"`
 	Log            Log       `yaml:"log"`
+}
+
+// Ban decides which events block their source, and for how long when the
+// backend does not have its own ban time (command). The backends are
+// fail2ban and command.
+type Ban struct {
+	MinSeverity    string        `yaml:"min_severity"`
+	On             []string      `yaml:"on"`
+	Recheck        time.Duration `yaml:"recheck"`
+	Duration       time.Duration `yaml:"duration"`
+	Command        []string      `yaml:"command"`
+	CommandTimeout time.Duration `yaml:"command_timeout"`
 }
 
 type Capture struct {
@@ -79,8 +92,14 @@ type Notify struct {
 
 type Fail2ban struct {
 	jail.Config `yaml:",inline"`
+	// Deprecated: use ban.min_severity and ban.on; read when those are unset.
 	MinSeverity string   `yaml:"min_severity"`
 	On          []string `yaml:"on"`
+}
+
+// BanEnabled reports whether any ban backend is configured.
+func (c *Config) BanEnabled() bool {
+	return c.Fail2ban.Enabled || len(c.Ban.Command) > 0
 }
 
 type Log struct {
@@ -106,15 +125,12 @@ func Default() *Config {
 			BruteforceWindow:    10 * time.Minute,
 			NotifyLogins:        true,
 		},
-		Origin: Origin{ReverseDNS: true},
-		Store:  Store{Path: "/var/lib/netmore/events.jsonl"},
-		Notify: Notify{MinSeverity: "medium", Cooldown: 10 * time.Minute, ScanProgress: true},
-		Fail2ban: Fail2ban{
-			Config:      jail.Config{Mode: "client", Jail: "netmore", Client: "fail2ban-client", LogPath: "/var/log/netmore/bans.log", Recheck: 10 * time.Minute},
-			MinSeverity: "medium",
-			On:          []string{string(event.ScanAlert), string(event.ScanReport), string(event.SSHBruteforce)},
-		},
-		Log: Log{Level: "info", Format: "text"},
+		Origin:   Origin{ReverseDNS: true},
+		Store:    Store{Path: "/var/lib/netmore/events.jsonl"},
+		Notify:   Notify{MinSeverity: "medium", Cooldown: 10 * time.Minute, ScanProgress: true},
+		Ban:      Ban{Duration: 24 * time.Hour, CommandTimeout: 15 * time.Second},
+		Fail2ban: Fail2ban{Config: jail.Config{Mode: "client", Jail: "netmore", Client: "fail2ban-client", LogPath: "/var/log/netmore/bans.log"}},
+		Log:      Log{Level: "info", Format: "text"},
 	}
 }
 
@@ -158,7 +174,31 @@ func Load(path string, required bool) (*Config, error) {
 	if c.Hostname == "" {
 		c.Hostname, _ = os.Hostname()
 	}
+	c.resolveBan()
 	return c, c.Validate()
+}
+
+// resolveBan fills ban.* from the deprecated fail2ban.* keys, then from the
+// defaults.
+func (c *Config) resolveBan() {
+	if c.Ban.MinSeverity == "" {
+		c.Ban.MinSeverity = c.Fail2ban.MinSeverity
+	}
+	if c.Ban.MinSeverity == "" {
+		c.Ban.MinSeverity = "medium"
+	}
+	if c.Ban.On == nil {
+		c.Ban.On = c.Fail2ban.On
+	}
+	if c.Ban.On == nil {
+		c.Ban.On = []string{string(event.ScanAlert), string(event.ScanReport), string(event.SSHBruteforce)}
+	}
+	if c.Ban.Recheck <= 0 {
+		c.Ban.Recheck = c.Fail2ban.Recheck
+	}
+	if c.Ban.Recheck <= 0 {
+		c.Ban.Recheck = 10 * time.Minute
+	}
 }
 
 func (c *Config) Validate() error {
@@ -172,13 +212,21 @@ func (c *Config) Validate() error {
 	if _, err := event.ParseSeverity(c.Notify.MinSeverity); err != nil {
 		errs = append(errs, fmt.Errorf("notify.min_severity: %w", err))
 	}
-	if _, err := event.ParseSeverity(c.Fail2ban.MinSeverity); err != nil {
-		errs = append(errs, fmt.Errorf("fail2ban.min_severity: %w", err))
+	if c.Ban.MinSeverity == "" {
+		c.resolveBan()
 	}
-	for _, k := range c.Fail2ban.On {
+	if _, err := event.ParseSeverity(c.Ban.MinSeverity); err != nil {
+		errs = append(errs, fmt.Errorf("ban.min_severity: %w", err))
+	}
+	for _, k := range c.Ban.On {
 		if !validKind(k) {
-			errs = append(errs, fmt.Errorf("fail2ban.on: unknown event kind %q", k))
+			errs = append(errs, fmt.Errorf("ban.on: unknown event kind %q", k))
 		}
+	}
+	switch c.Fail2ban.Mode {
+	case "client", "log", "both":
+	default:
+		errs = append(errs, fmt.Errorf("fail2ban.mode %q: want client, log or both", c.Fail2ban.Mode))
 	}
 	for i, t := range c.Notify.Targets {
 		if _, err := notify.Build(t, event.Info); err != nil {
