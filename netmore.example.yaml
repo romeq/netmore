@@ -200,6 +200,15 @@ crowdsec:
   # ignore them; CrowdSec applies them to its logs, not to API decisions).
   whitelists: /etc/crowdsec/parsers/s02-enrich
 
+# Checks for software and settings that stop NetMore from working (the
+# `netmore doctor` command) at startup and every interval. Problems are
+# logged; new ones are also notified (kind setup_warning), at most once a
+# week each.
+doctor:
+  enabled: true
+  interval: 1h
+  notify: true
+
 log:
   level: info     # debug | info | warn | error
   format: text    # text | json

@@ -67,8 +67,12 @@ func New(opt Options) *Engine {
 	return &Engine{opt: opt, in: make(chan func(context.Context), 1024), hist: map[netip.Addr]*history{}}
 }
 
-func (e *Engine) Scan(r *scan.Report)  { e.in <- func(ctx context.Context) { e.handleScan(ctx, r) } }
-func (e *Engine) SSH(f sshmon.Finding) { e.in <- func(ctx context.Context) { e.handleSSH(ctx, f) } }
+func (e *Engine) Scan(r *scan.Report) { e.in <- func(ctx context.Context) { e.handleScan(ctx, r) } }
+
+// Notice stores and notifies an event that is not about a source, such as a
+// setup warning.
+func (e *Engine) Notice(ev *event.Event) { e.in <- func(context.Context) { e.publish(ev, true) } }
+func (e *Engine) SSH(f sshmon.Finding)   { e.in <- func(ctx context.Context) { e.handleSSH(ctx, f) } }
 
 func (e *Engine) Run(ctx context.Context) {
 	for {

@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -338,4 +340,44 @@ func compose(body, details string, limit int, fence string) string {
 		return Truncate(body, limit)
 	}
 	return body + open + Truncate(details, room) + closing
+}
+
+// defaultURLs are the API endpoints of hosted services when url is unset.
+var defaultURLs = map[string]string{
+	"ntfy":       "https://ntfy.sh",
+	"telegram":   "https://api.telegram.org",
+	"pushover":   "https://api.pushover.net",
+	"pushbullet": "https://api.pushbullet.com",
+	"pagerduty":  "https://events.pagerduty.com",
+	"opsgenie":   "https://api.opsgenie.com",
+}
+
+// Endpoint returns the URL a target delivers to ("smtp://host:port" for
+// email); ok is false for the command notifier or an invalid target.
+func Endpoint(c TargetConfig) (string, bool) {
+	typ := strings.ToLower(strings.TrimSpace(c.Type))
+	if typ == "" {
+		typ = "ntfy"
+	}
+	if a, ok := aliases[typ]; ok {
+		typ = a
+	}
+	switch typ {
+	case "command":
+		return "", false
+	case "email":
+		if c.SMTPHost == "" {
+			return "", false
+		}
+		port := c.SMTPPort
+		if port == 0 {
+			port = 587
+		}
+		return fmt.Sprintf("smtp://%s", net.JoinHostPort(c.SMTPHost, strconv.Itoa(port))), true
+	}
+	if c.URL != "" {
+		return c.URL, true
+	}
+	u, ok := defaultURLs[typ]
+	return u, ok
 }

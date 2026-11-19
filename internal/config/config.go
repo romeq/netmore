@@ -33,6 +33,7 @@ type Config struct {
 	Ban            Ban             `yaml:"ban"`
 	Fail2ban       Fail2ban        `yaml:"fail2ban"`
 	CrowdSec       crowdsec.Config `yaml:"crowdsec"`
+	Doctor         Doctor          `yaml:"doctor"`
 	Log            Log             `yaml:"log"`
 }
 
@@ -46,6 +47,14 @@ type Ban struct {
 	Duration       time.Duration `yaml:"duration"`
 	Command        []string      `yaml:"command"`
 	CommandTimeout time.Duration `yaml:"command_timeout"`
+}
+
+// Doctor checks the host for software and settings that stop NetMore from
+// working, at startup and every Interval.
+type Doctor struct {
+	Enabled  bool          `yaml:"enabled"`
+	Interval time.Duration `yaml:"interval"`
+	Notify   bool          `yaml:"notify"`
 }
 
 type Capture struct {
@@ -133,6 +142,7 @@ func Default() *Config {
 		Ban:      Ban{Duration: 24 * time.Hour, CommandTimeout: 15 * time.Second},
 		Fail2ban: Fail2ban{Config: jail.Config{Mode: "client", Jail: "netmore", Client: "fail2ban-client", LogPath: "/var/log/netmore/bans.log"}},
 		CrowdSec: crowdsec.Config{URL: "http://127.0.0.1:8080"},
+		Doctor:   Doctor{Enabled: true, Interval: time.Hour, Notify: true},
 		Log:      Log{Level: "info", Format: "text"},
 	}
 }
@@ -235,6 +245,9 @@ func (c *Config) Validate() error {
 		if _, err := crowdsec.New(c.CrowdSec, ""); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	if c.Doctor.Enabled && c.Doctor.Interval > 0 && c.Doctor.Interval < time.Minute {
+		errs = append(errs, errors.New("doctor.interval must be at least 1m"))
 	}
 	for i, t := range c.Notify.Targets {
 		if _, err := notify.Build(t, event.Info); err != nil {

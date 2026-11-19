@@ -182,3 +182,23 @@ func TestBuildErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestEndpoint(t *testing.T) {
+	for _, tc := range []struct {
+		c    TargetConfig
+		want string
+		ok   bool
+	}{
+		{TargetConfig{Topic: "x"}, "https://ntfy.sh", true},
+		{TargetConfig{Type: "ntfy", URL: "https://ntfy.example.com"}, "https://ntfy.example.com", true},
+		{TargetConfig{Type: "smtp", SMTPHost: "mail.example.com"}, "smtp://mail.example.com:587", true},
+		{TargetConfig{Type: "email", SMTPHost: "mail.example.com", SMTPPort: 465}, "smtp://mail.example.com:465", true},
+		{TargetConfig{Type: "pagerduty"}, "https://events.pagerduty.com", true},
+		{TargetConfig{Type: "slack", URL: "https://hooks.slack.com/services/x"}, "https://hooks.slack.com/services/x", true},
+		{TargetConfig{Type: "exec", Command: []string{"x"}}, "", false},
+	} {
+		if got, ok := Endpoint(tc.c); got != tc.want || ok != tc.ok {
+			t.Errorf("%+v: got %q %v", tc.c, got, ok)
+		}
+	}
+}

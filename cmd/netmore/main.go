@@ -19,6 +19,7 @@ Usage:
   netmore show         [-c config] <id|ip>          print the stored nmap reconstruction
   netmore test-notify  [-c config]                  send a test notification
   netmore check-config [-c config]                  validate the configuration
+  netmore doctor       [-c config] [-json]          check for software and settings that stop NetMore
   netmore version
 
 Run "netmore <command> -h" for command flags.
@@ -44,6 +45,8 @@ func main() {
 		err = cmdTestNotify(args)
 	case "check-config":
 		err = cmdCheckConfig(args)
+	case "doctor":
+		err = cmdDoctor(args)
 	case "version", "-v", "--version":
 		fmt.Println("netmore", version)
 	case "help", "-h", "--help":

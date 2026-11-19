@@ -64,9 +64,12 @@ const (
 	SSHLogout     Kind = "ssh_logout"
 	Ban           Kind = "ban"
 	Test          Kind = "test"
+	// SetupWarning: other software or settings stop NetMore from working
+	// (found by `netmore doctor` checks while running).
+	SetupWarning Kind = "setup_warning"
 )
 
-var Kinds = []Kind{ScanAlert, ScanReport, SSHLogin, SSHBruteforce, SSHProbe, SSHLogout, Ban, Test}
+var Kinds = []Kind{ScanAlert, ScanReport, SSHLogin, SSHBruteforce, SSHProbe, SSHLogout, Ban, Test, SetupWarning}
 
 type Origin struct {
 	IP          string   `json:"ip"`

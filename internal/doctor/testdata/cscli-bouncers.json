@@ -1,0 +1,15 @@
+[
+  {
+    "created_at": "2026-11-19T09:59:06.13824738Z",
+    "updated_at": "2026-11-19T09:59:06.138247547Z",
+    "name": "testbouncer",
+    "revoked": false,
+    "ip_address": "",
+    "type": "",
+    "version": "",
+    "last_pull": null,
+    "auth_type": "api-key",
+    "os": "?",
+    "auto_created": false
+  }
+]

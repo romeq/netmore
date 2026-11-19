@@ -332,6 +332,9 @@ func cmdRun(args []string) error {
 			return !capturing || time.Since(time.Unix(0, heartbeat.Load())) < max(wd/2, 3*time.Second)
 		})
 	}
+	// The doctor's notifications go through the engine, which stores them;
+	// it runs beside the pipeline so a slow check never delays capture.
+	go runDoctor(ctx, cfg, log, eng.Notice)
 	<-ctx.Done()
 	log.Info("shutting down")
 	sd.Stopping()
