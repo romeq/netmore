@@ -13,6 +13,7 @@ import (
 
 	"netmore/internal/ban"
 	"netmore/internal/event"
+	"netmore/internal/followup"
 	"netmore/internal/notify"
 	"netmore/internal/origin"
 	"netmore/internal/scan"
@@ -33,6 +34,17 @@ type Options struct {
 	NotifyLogins   bool
 	ScanProgress   bool
 	BruteThreshold int
+
+	// Followup watches scanners after their scan; nil disables it.
+	Followup *followup.Watcher
+	// Failures rolls up failed SSH logins from addresses not watched.
+	Failures *followup.Failures
+	Indexers *followup.Indexers
+	// Watch tells the packet tracker to start (on) or stop observing an
+	// address. It must not block.
+	Watch func(addr netip.Addr, on bool)
+	// TickEvery is how often follow-up timers are checked (default 5s).
+	TickEvery time.Duration
 }
 
 type history struct {
@@ -47,11 +59,13 @@ type history struct {
 // SSH activity with earlier scans, bans, enriches the origin, stores, and
 // notifies. All state is owned by the Run goroutine.
 type Engine struct {
-	opt     Options
-	in      chan func(context.Context)
-	hist    map[netip.Addr]*history
-	seq     atomic.Uint64
-	handled int
+	opt         Options
+	in          chan func(context.Context)
+	hist        map[netip.Addr]*history
+	seq         atomic.Uint64
+	handled     int
+	dropped     atomic.Int64
+	lastDropLog time.Time
 }
 
 func New(opt Options) *Engine {
@@ -64,6 +78,9 @@ func New(opt Options) *Engine {
 	if opt.IsLocal == nil {
 		opt.IsLocal = func(netip.Addr) bool { return false }
 	}
+	if opt.TickEvery <= 0 {
+		opt.TickEvery = 5 * time.Second
+	}
 	return &Engine{opt: opt, in: make(chan func(context.Context), 1024), hist: map[netip.Addr]*history{}}
 }
 
@@ -75,17 +92,22 @@ func (e *Engine) Notice(ev *event.Event) { e.in <- func(context.Context) { e.pub
 func (e *Engine) SSH(f sshmon.Finding)   { e.in <- func(ctx context.Context) { e.handleSSH(ctx, f) } }
 
 func (e *Engine) Run(ctx context.Context) {
+	tick := time.NewTicker(e.opt.TickEvery)
+	defer tick.Stop()
 	for {
 		select {
 		case fn := <-e.in:
 			fn(ctx)
 			e.gc()
+		case now := <-tick.C:
+			e.tick(ctx, now)
 		case <-ctx.Done():
 			for {
 				select {
 				case fn := <-e.in:
 					fn(context.Background())
 				default:
+					e.drain()
 					return
 				}
 			}
@@ -227,6 +249,7 @@ func (e *Engine) handleScan(ctx context.Context, r *scan.Report) {
 	if r.Path.Hops == 0 && r.Path.ObservedTTL > 0 {
 		o.MAC = r.SourceMAC
 	}
+	e.watchScan(ctx, r, ev, &o)
 	ev.Origin = &o
 	ev.Summary = "Source: " + o.String() + "\n" + ev.Summary
 	e.ban(ctx, ev, r.Source, h)
@@ -279,10 +302,16 @@ func (e *Engine) ban(ctx context.Context, ev *event.Event, ip netip.Addr, h *his
 		return
 	}
 	h.bannedAt = time.Now()
-	ev.Actions = append(ev.Actions, "banned via "+strings.Join(done, ", "))
+	via := strings.Join(done, ", ")
+	ev.Actions = append(ev.Actions, "banned via "+via)
+	if e.opt.Followup != nil {
+		e.opt.Followup.Banned(ip, h.bannedAt)
+		e.opt.Followup.Add(ip, followup.BanEntry(h.bannedAt, "banned via "+via+" ("+string(ev.Kind)+")"))
+	}
 	e.publish(&event.Event{
 		ID: e.id("ban"), Time: time.Now(), Kind: event.Ban, Severity: ev.Severity, Host: e.opt.Hostname,
-		Source: ip.String(), Title: "Banned " + ip.String(), Summary: "Triggered by: " + ev.Title, Origin: ev.Origin,
+		Source: ip.String(), Title: "Banned " + ip.String(),
+		Summary: "Triggered by: " + ev.Title + "\nVia: " + via + " (" + string(ev.Kind) + ")", Origin: ev.Origin,
 	}, false)
 }
 
@@ -306,6 +335,10 @@ func (e *Engine) publish(ev *event.Event, notifyIt bool) {
 }
 
 func (e *Engine) handleSSH(ctx context.Context, f sshmon.Finding) {
+	if f.Kind == sshmon.FindFailure {
+		e.handleFailure(f)
+		return
+	}
 	en := f.Entry
 	ip := en.Addr
 	src := en.Remote
@@ -341,6 +374,9 @@ func (e *Engine) handleSSH(ctx context.Context, f sshmon.Finding) {
 			fmt.Fprintf(&b, "This address scanned the host at %s: %s\n", h.scanAt.Format("2006-01-02 15:04"), h.scanTitle)
 		}
 		notifyIt = e.opt.NotifyLogins
+		if e.opt.Followup != nil && ip.IsValid() {
+			e.opt.Followup.Add(ip, followup.LoginEntry(f, ev.Severity))
+		}
 	case sshmon.FindBruteforce:
 		ev.Kind, ev.Severity = event.SSHBruteforce, event.High
 		h.failures = max(h.failures, f.Failures)

@@ -204,6 +204,29 @@ crowdsec:
 # `netmore doctor` command) at startup and every interval. Problems are
 # logged; new ones are also notified (kind setup_warning), at most once a
 # week each.
+followup:
+  # Watch every address that scans the host and record what it does next:
+  # SSH attempts, connections to other ports, blocked attempts, new scans.
+  # `netmore show <ip>` prints the timeline and a verdict.
+  enabled: true
+  # How long an address stays watched after its latest scan or follow-up.
+  window: 168h
+  # Silence after which an address with 2 or more entries gets its first
+  # verdict notification.
+  quiet: 10m
+  # After the first verdict notification, how often new entries are sent
+  # (only when there are any).
+  interval: 10m
+  # First verdict notification at the latest this long after the second
+  # entry, even if the address never goes quiet.
+  max_wait: 1h
+  max_watched: 50000
+  # Known internet indexers (Shodan, Censys, …) are recognised by
+  # forward-confirmed reverse DNS or AS number; add your own here.
+  indexers:
+    reverse_dns: []   # extra domain suffixes, e.g. [scan.example.org]
+    asn: []           # extra AS numbers (needs origin.geoip_asn_db)
+
 doctor:
   enabled: true
   interval: 1h

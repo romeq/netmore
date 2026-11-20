@@ -12,7 +12,9 @@ scanner it sees:
    OS family of the scanner's stack, MAC address when it is on the local segment.
 
 It also monitors SSH access (every successful login, brute force, pre-auth probes),
-correlates the two ("login from an address that scanned you an hour ago"), sends
+correlates the two ("login from an address that scanned you an hour ago"), keeps watching
+every scanner afterwards to tell an attacker who comes back to try something from a bot
+that only catalogues ports (see [What scanners do next](#what-scanners-do-next)), sends
 notifications (ntfy.sh by default) and blocks hostile sources through fail2ban, CrowdSec
 or any firewall command. It is built to run on top of whatever else the server runs –
 UFW, firewalld, CrowdSec, Docker, Kubernetes, log shippers – without touching their
@@ -136,6 +138,80 @@ reports:
 - `ssh_probe` – banner grabs and scanner handshakes (`Did not receive identification
   string`, bad/mismatched protocol versions, failed key exchange). Flagged when the client
   calls itself Nmap or the source was scanning.
+
+## What scanners do next
+
+A scan answers what someone learned about the host; what they do with it answers whether
+they are after it. Every address that scans the host stays **watched** for
+`followup.window` (7 days) after its latest activity, also across restarts, and everything
+it does goes on its **timeline**:
+
+- **SSH:** every failed login (users, methods), from the scan alert on, and any
+  successful login.
+- **Connections to any port** after the scan ended, with what was sent first: the HTTP
+  request line with `Host` and `User-Agent`, a TLS ClientHello with its server name, an
+  SSH client ident (`SSH-2.0-libssh_0.9.6`), or the first bytes; connections that sent
+  nothing; refused ones (closed ports).
+- **UDP datagrams**, answered or not.
+- **Attempts that got no reply**, listed as *blocked* after a NetMore ban: capture sees
+  packets before the firewall drops them.
+- **Further scans**, and NetMore's own bans.
+
+Connections that turn out to be part of a new (slow) scan are reported as that scan. A
+scan split by `detection.session_max` counts as one.
+
+**Notifications.** The first time a scanner comes back and *tries* something (an SSH login
+attempt, or data a service on this host answered), one `scan_return` alert goes out:
+
+```
+[HIGH] Scanner came back: 203.0.113.50 tried SSH 12 min after its scan
+Scanned 2026-11-19 10:02: -sS -sV, 1000 ports; saw 22/tcp ssh, 80/tcp http
+Since then:
+11-19 10:14:40  ssh       14 failures in 3m: root×9, admin×3, ubuntu×2 (password)
+```
+
+Once the address has 2 or more timeline entries (the scan is one) and has been quiet for
+`followup.quiet` (10m), a `scan_verdict` notification sends the whole timeline and a
+verdict. After that, every `followup.interval` (10m) a verdict update sends whatever is
+new, if anything. An address that never pauses gets its first verdict `followup.max_wait`
+(1h) after its second entry at the latest.
+
+```
+[HIGH] Verdict for 203.0.113.50: came back and tried to log in
+11-19 10:02:11  scan      -sS -sV, 1000 ports; saw 22/tcp ssh, 80/tcp http
+11-19 10:14:40  ssh       14 failures in 3m: root×9, admin×3, ubuntu×2 (password)
+11-19 10:18:02  80/tcp    GET /wp-login.php HTTP/1.1 (Host: example.org; UA: Mozilla/5.0)
+11-19 10:18:03  ban       banned via fail2ban (ssh_bruteforce)
+11-19 11:30:00  22/tcp    40 attempts, blocked
+```
+
+The verdict is the first that applies of: *came back and tried to log in*, *came back*
+(anything this host answered), *came back, blocked* / *came back, no reply*, *scanned
+again*, *scanned and left*. A verdict notification's severity is the highest of the entries
+it reports, so updates made only of blocked attempts are low and stored, not sent, with
+the default `notify.min_severity`.
+
+**Known indexers.** Addresses of internet indexers (Shodan, Censys, Shadowserver,
+Stretchoid) are labelled `known indexer (<name>)`, by AS number (needs the GeoIP ASN
+database) or by reverse DNS under the service's own domain that **resolves back to the
+address**: anyone can set their PTR record to `scanner.shodan.io`, only Shodan can make it
+resolve back. Their return alerts and verdicts are low unless they try to log in.
+`followup.indexers.reverse_dns` and `followup.indexers.asn` add more, e.g. domains seen in
+your logs such as `censys-scanner.com` or `binaryedge.ninja`. With `origin.reverse_dns:
+false`, only AS numbers are used.
+
+**Watch first, ban later.** By default scanners are banned on sight (`ban.on` includes
+`scan_alert`), so you see that they came back, not what they would have tried. To see it,
+ban on the return instead; the scanner then gets one attempt before the ban:
+
+```yaml
+ban:
+  on: [scan_return, ssh_bruteforce]
+```
+
+Failed SSH logins from addresses that never scanned are stored too (`ssh_failures`, one
+record per burst, not notified), so `show` and `stats` see them below the brute-force
+threshold. `netmore show <ip>` prints any address's timeline and verdict.
 
 ## Install
 
@@ -599,11 +675,18 @@ The most important settings:
 | `ssh.source` | auto | `auto` (existing files, else journald), `file`, `journald` |
 | `notify.min_severity` | medium | lower-severity events are stored, not sent |
 | `notify.cooldown` | 10m | one notification per (kind, source) per cooldown; logins always sent |
-| `ban.on`, `ban.min_severity` | scan and brute-force events, medium | which events ban their source |
+| `ban.on`, `ban.min_severity` | scan and brute-force events, medium | which events ban their source (`scan_return` bans when a scanner comes back) |
 | `fail2ban.enabled` | false | ban through fail2ban |
 | `crowdsec.enabled` | false | ban through a CrowdSec LAPI |
 | `ban.command` | – | ban by running a program (CSF, firewalld, ipset, …) |
 | `doctor.interval` | 1h | how often the service checks the software around it |
+| `followup.enabled` | true | watch scanners after their scan ([What scanners do next](#what-scanners-do-next)) |
+| `followup.window` | 168h | how long a scanner stays watched after its latest activity |
+| `followup.quiet` | 10m | silence before an address with 2+ entries gets its first verdict |
+| `followup.interval` | 10m | after that, how often new entries are sent (if any) |
+| `followup.max_wait` | 1h | first verdict at the latest this long after the second entry |
+| `followup.max_watched` | 50000 | watched addresses kept; the least recently active is dropped first |
+| `followup.indexers` | – | extra `reverse_dns` suffixes and `asn` numbers of known indexers |
 | `store.path` | `/var/lib/netmore/events.jsonl` | event log used by `stats` and `show` |
 
 ### Notifications
@@ -673,6 +756,10 @@ platform. Redirects are followed only within the target's host (and from `http` 
 | `ssh_logout` | info | stored only |
 | `ban` | that of the triggering event | stored only (the trigger's notification says "banned") |
 | `setup_warning` – other software or settings stop NetMore from working | medium | yes, once per new problem |
+| `scan_return` – a scanner came back and tried something (once per watch) | high for SSH attempts, medium otherwise; low for known indexers | yes |
+| `scan_verdict` – what a scanner did after its scan: first after `followup.quiet`, then updates every `followup.interval` | highest of the entries reported; low for indexers that never tried to log in | yes (never held back by `notify.cooldown`) |
+| `scan_followup` – a scanner's later connections (timeline record) | low | stored only |
+| `ssh_failures` – failed SSH logins from one address (timeline record / roll-up) | low | stored only |
 
 ## Commands
 
@@ -697,10 +784,11 @@ netmore stats -since 168h
 netmore show 198.51.100.23
 ```
 
-`stats` aggregates the event store (event kinds, top sources, techniques, tools, open ports
-seen by scanners, SSH users tried, countries, logins, bans). `show` prints the stored
-reconstruction for a source address or event ID (`-all` for every match). Both replace
-control characters in stored text with `?`.
+`stats` aggregates the event store (event kinds, top sources, techniques, tools, what
+scanners did next, open ports seen by scanners, SSH users tried, countries, logins, bans).
+`show <ip>` prints the address's timeline and verdict, then its latest scan
+reconstruction (`-all` for every one); `show <event-id>` prints that event. Both read the
+rotated `events.jsonl.1` too, and replace control characters in stored text with `?`.
 `test-notify` sends a sample alert to every target; `check-config` validates the file;
 `doctor` checks the software around NetMore (see
 [Running alongside other software](#running-alongside-other-software)).
@@ -744,6 +832,8 @@ and NetMore's report showed the same, delivered to a local ntfy server.
   TCP version detection; a UDP-only `-sU -sV` is reported without the VERSION column.
 - Latency is the scanner's kernel turnaround measured at this host, usually lower than the
   RTT nmap prints.
+- Follow-ups are matched by exact address: an attacker who scans from one address and
+  attacks from another (a botnet, a rotating IPv6 address) gets two unrelated timelines.
 - A ban is only as fast as fail2ban: very fast scans (`-T4` SYN sweeps) usually finish
   their port phase before it lands; follow-up version, OS and script probing is cut off.
 
@@ -755,6 +845,7 @@ internal/packet     decoded packet model
 internal/capture    libpcap live capture, pure-Go pcap/pcapng reader, decoder
 internal/scan       probe classification, nmap signatures, sessions, report and rendering
 internal/sshmon     sshd log parsing, brute-force tracking, file/journald followers
+internal/followup   scanner timelines: entries, verdicts, watch timers, known indexers
 internal/engine     correlation, severity, bans, enrichment, storage, notification
 internal/ban        ban manager and the command backend
 internal/crowdsec   CrowdSec LAPI backend

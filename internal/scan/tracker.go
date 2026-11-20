@@ -142,6 +142,13 @@ type Tracker struct {
 	// When a full table last forced a flow collection or an eviction; they
 	// walk every entry, so a flood must not trigger them per packet.
 	fullGC, fullEvict time.Time
+
+	// Follow-up observation of addresses that scanned the host earlier.
+	watch           map[netip.Addr]struct{}
+	fflows          map[flowKey]*fflow
+	fagg            map[obsKey]*Observation
+	onFollowup      func([]Observation)
+	lastFollowFlush time.Time
 }
 
 const (
@@ -211,6 +218,9 @@ func (t *Tracker) outbound(p *packet.Packet) bool {
 func (t *Tracker) Handle(p *packet.Packet) {
 	if p.Time.After(t.now) {
 		t.now = p.Time
+	}
+	if len(t.watch) > 0 {
+		t.follow(p)
 	}
 	switch p.Proto {
 	case packet.ProtoTCP:
@@ -930,10 +940,17 @@ func (t *Tracker) Tick(now time.Time) {
 		t.gcFlows()
 		t.lastGC = t.now
 	}
+	if len(t.fflows) > 0 || len(t.fagg) > 0 {
+		t.followTick(false)
+	}
 }
 
-// Flush finalizes every qualifying session (end of an offline capture).
+// Flush finalizes every qualifying session (end of an offline capture) and
+// hands over pending follow-up observations.
 func (t *Tracker) Flush() {
+	// Follow-ups first: a running scan's flows are recognised (and left out)
+	// only while its session still exists.
+	t.followTick(true)
 	var list []*Session
 	for _, s := range t.sessions {
 		if s.alerted {

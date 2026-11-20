@@ -130,7 +130,11 @@ func analyzeAuthLog(out io.Writer, path string, threshold int, jsonOut bool) err
 		now = st.ModTime()
 	}
 	var findings []sshmon.Finding
-	tr := sshmon.NewTracker(sshmon.Config{Threshold: threshold, Window: 10 * time.Minute, FinalCounts: true}, func(f sshmon.Finding) { findings = append(findings, f) })
+	tr := sshmon.NewTracker(sshmon.Config{Threshold: threshold, Window: 10 * time.Minute, FinalCounts: true}, func(f sshmon.Finding) {
+		if f.Kind != sshmon.FindFailure {
+			findings = append(findings, f)
+		}
+	})
 	lines := 0
 	if err := sshmon.ReadLines(f, 1<<20, func(l []byte) {
 		if e, ok := sshmon.ParseLine(string(l), now); ok {

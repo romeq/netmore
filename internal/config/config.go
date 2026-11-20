@@ -34,7 +34,29 @@ type Config struct {
 	Fail2ban       Fail2ban        `yaml:"fail2ban"`
 	CrowdSec       crowdsec.Config `yaml:"crowdsec"`
 	Doctor         Doctor          `yaml:"doctor"`
+	Followup       Followup        `yaml:"followup"`
 	Log            Log             `yaml:"log"`
+}
+
+// Followup watches every address that scanned the host for Window after its
+// latest activity, alerts once when it comes back to try something, and
+// sends verdict notifications: the first once it has 2 or more entries and
+// has been quiet for Quiet (at the latest MaxWait after its second entry),
+// then every Interval when there is something new.
+type Followup struct {
+	Enabled    bool             `yaml:"enabled"`
+	Window     time.Duration    `yaml:"window"`
+	Quiet      time.Duration    `yaml:"quiet"`
+	Interval   time.Duration    `yaml:"interval"`
+	MaxWait    time.Duration    `yaml:"max_wait"`
+	MaxWatched int              `yaml:"max_watched"`
+	Indexers   FollowupIndexers `yaml:"indexers"`
+}
+
+// FollowupIndexers adds to the built-in list of known internet indexers.
+type FollowupIndexers struct {
+	ReverseDNS []string `yaml:"reverse_dns"`
+	ASN        []uint   `yaml:"asn"`
 }
 
 // Ban decides which events block their source, and for how long when the
@@ -136,7 +158,15 @@ func Default() *Config {
 			BruteforceWindow:    10 * time.Minute,
 			NotifyLogins:        true,
 		},
-		Origin:   Origin{ReverseDNS: true},
+		Origin: Origin{ReverseDNS: true},
+		Followup: Followup{
+			Enabled:    true,
+			Window:     168 * time.Hour,
+			Quiet:      10 * time.Minute,
+			Interval:   10 * time.Minute,
+			MaxWait:    time.Hour,
+			MaxWatched: 50000,
+		},
 		Store:    Store{Path: "/var/lib/netmore/events.jsonl"},
 		Notify:   Notify{MinSeverity: "medium", Cooldown: 10 * time.Minute, ScanProgress: true},
 		Ban:      Ban{Duration: 24 * time.Hour, CommandTimeout: 15 * time.Second},
@@ -269,6 +299,22 @@ func (c *Config) Validate() error {
 	}
 	if c.Detection.MinPorts < 2 {
 		errs = append(errs, errors.New("detection.min_ports must be at least 2"))
+	}
+	if f := c.Followup; f.Enabled {
+		for _, d := range []struct {
+			key string
+			v   time.Duration
+		}{{"followup.quiet", f.Quiet}, {"followup.interval", f.Interval}, {"followup.max_wait", f.MaxWait}} {
+			if d.v <= 0 {
+				errs = append(errs, fmt.Errorf("%s must be greater than 0", d.key))
+			}
+		}
+		if f.Window < f.Quiet {
+			errs = append(errs, errors.New("followup.window must be at least followup.quiet"))
+		}
+		if f.MaxWatched < 1 {
+			errs = append(errs, errors.New("followup.max_watched must be at least 1"))
+		}
 	}
 	return errors.Join(errs...)
 }

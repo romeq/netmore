@@ -5,8 +5,9 @@
 #
 # Filebeat runs as root and can read the file. Event fields: id, time, kind
 # (scan_alert, scan_report, ssh_login, ssh_bruteforce, ssh_probe,
-# ssh_logout, ban, setup_warning), severity, host, source, title, summary,
-# details, origin, actions, scan, ssh.
+# ssh_logout, ban, setup_warning, scan_return, scan_verdict, scan_followup,
+# ssh_failures), severity, host, source, title, summary, details, origin,
+# actions, scan, ssh, followup.
 filebeat.inputs:
   - type: filestream
     id: netmore-events

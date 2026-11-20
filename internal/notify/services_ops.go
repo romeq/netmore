@@ -19,14 +19,16 @@ import (
 
 // incidentKey groups notifications about the same thing so incident tools
 // update one alert instead of opening several: a scan's early alert and its
-// final report share a key per source address.
+// final report share a key per source address, and so do the return alert
+// and verdicts about what that scanner did next.
 func incidentKey(m Message) string {
 	e := m.Event
 	if e == nil {
 		return "netmore/" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	}
 	kind := string(e.Kind)
-	if e.Kind == event.ScanAlert || e.Kind == event.ScanReport {
+	switch e.Kind {
+	case event.ScanAlert, event.ScanReport, event.ScanReturn, event.ScanVerdict:
 		kind = "scan"
 	}
 	if e.Source != "" && e.Kind != event.Test {

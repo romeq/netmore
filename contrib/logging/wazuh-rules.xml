@@ -6,7 +6,7 @@
 <group name="netmore,">
   <rule id="100700" level="0">
     <decoded_as>json</decoded_as>
-    <field name="kind" type="pcre2">^(scan_alert|scan_report|ssh_login|ssh_bruteforce|ssh_probe|ssh_logout|ban|setup_warning|test)$</field>
+    <field name="kind" type="pcre2">^(scan_alert|scan_report|ssh_login|ssh_bruteforce|ssh_probe|ssh_logout|ban|setup_warning|test|scan_return|scan_verdict|scan_followup|ssh_failures)$</field>
     <field name="host" type="pcre2">.</field>
     <description>NetMore event</description>
   </rule>

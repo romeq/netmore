@@ -89,7 +89,7 @@ func TestBruteforceThenLogin(t *testing.T) {
 		ft.Handle(e)
 	}
 	ft.Flush()
-	if len(final) != 2 || final[1].Failures != 7 {
+	if final = ofKind(final, FindBruteforce); len(final) != 2 || final[1].Failures != 7 {
 		t.Errorf("final counts: %+v", final)
 	}
 
@@ -122,7 +122,7 @@ func TestKeyOnlyInvalidUsersCount(t *testing.T) {
 			tr.Handle(e)
 		}
 	}
-	if len(got) != 1 || got[0].Kind != FindBruteforce || got[0].Failures != 3 {
+	if got = ofKind(got, FindBruteforce); len(got) != 1 || got[0].Failures != 3 {
 		t.Fatalf("findings: %+v", got)
 	}
 }
@@ -333,4 +333,44 @@ func TestFollowJournalSurvivesHugeEntries(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+func ofKind(fs []Finding, k Kind) []Finding {
+	var out []Finding
+	for _, f := range fs {
+		if f.Kind == k {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func TestEveryFailureIsReported(t *testing.T) {
+	var got []Finding
+	tr := NewTracker(Config{Threshold: 5, Window: 10 * time.Minute}, func(f Finding) { got = append(got, f) })
+	for i, msg := range []string{
+		"Failed password for root from 198.51.100.7 port 4001 ssh2",
+		"Failed password for root from 198.51.100.7 port 4002 ssh2",
+		"Failed password for root from 198.51.100.7 port 4003 ssh2",
+		"Connection closed by authenticating user admin 198.51.100.7 port 4000 [preauth]",
+	} {
+		e, ok := ParseMessage(msg)
+		if !ok {
+			t.Fatalf("parse %q", msg)
+		}
+		e.Time = now.Add(time.Duration(i) * time.Second)
+		tr.Handle(e)
+	}
+	fails := ofKind(got, FindFailure)
+	if len(fails) != 4 {
+		t.Fatalf("failure findings: %+v", got)
+	}
+	for i, want := range []string{"root", "root", "root", "admin"} {
+		if fails[i].Entry.User != want || fails[i].Failures != 1 || fails[i].Entry.Addr.String() != "198.51.100.7" {
+			t.Errorf("failure %d = %+v", i, fails[i])
+		}
+	}
+	if b := ofKind(got, FindBruteforce); len(b) != 0 {
+		t.Errorf("brute force below threshold: %+v", b)
+	}
 }

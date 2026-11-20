@@ -15,6 +15,9 @@ const (
 	FindBruteforce Kind = "bruteforce"
 	FindProbe      Kind = "probe"
 	FindLogout     Kind = "logout"
+	// FindFailure is one failed authentication (Failures holds how many the
+	// log line stood for), reported for every failure, below the threshold too.
+	FindFailure Kind = "failure"
 )
 
 type Finding struct {
@@ -208,6 +211,9 @@ func (t *Tracker) fail(e Entry, n int) {
 	if user == "" {
 		user = "(none)"
 	}
+	fe := e
+	fe.User = user
+	t.emit(Finding{Kind: FindFailure, Entry: fe, Failures: n})
 	if _, ok := s.users[user]; ok || len(s.users) < 256 {
 		s.users[user] += n
 	}
