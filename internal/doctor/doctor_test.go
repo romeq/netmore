@@ -171,6 +171,20 @@ func f2bHost(t *testing.T) *fixture {
 	return f
 }
 
+// serviceAs installs netmore.service under systemd with the given `systemctl
+// show` properties and, when dropin is set, a drop-in with that content.
+func serviceAs(f *fixture, props, dropin, content string) {
+	const unit = "/usr/local/lib/systemd/system/netmore.service"
+	f.env.Systemd = true
+	f.exe("systemctl").cmd("systemctl is-active fail2ban.service", "active\n", nil)
+	f.file(unit, "[Service]\nExecStart=/usr/local/bin/netmore run\n")
+	if dropin != "" {
+		f.file(dropin, content)
+	}
+	f.cmd("systemctl show --property=LoadState,User,DynamicUser,FragmentPath,DropInPaths netmore.service",
+		"LoadState=loaded\n"+props+"FragmentPath="+unit+"\nDropInPaths="+dropin+"\n", nil)
+}
+
 func netmoreOnly(dump, replace, with string) string {
 	var out []string
 	for _, l := range strings.Split(dump, "\n") {
@@ -215,6 +229,22 @@ func TestFail2banChecks(t *testing.T) {
 		}, []string{"fail2ban.not-running"}, ""},
 		{"client missing", func(f *fixture) { os.Remove(filepath.Join(f.root, "/usr/bin/fail2ban-client")) }, []string{"fail2ban.client-missing"}, ""},
 		{"unprivileged client mode", func(f *fixture) { f.env.UID = 1000 }, []string{"fail2ban.unprivileged-client"}, "mode: log"},
+		// `sudo make install-unprivileged` runs the doctor as root right
+		// after installing the drop-in that changes the service's user.
+		{"service runs unprivileged, doctor as root", func(f *fixture) {
+			serviceAs(f, "User=netmore\nDynamicUser=no\n", "/etc/systemd/system/netmore.service.d/unprivileged.conf", "[Service]\nUser=netmore\nGroup=netmore\n")
+		}, []string{"fail2ban.unprivileged-client"}, "sudo rm /etc/systemd/system/netmore.service.d/unprivileged.conf"},
+		{"service runs unprivileged, log mode", func(f *fixture) {
+			f.cfg.Fail2ban.Mode = "log"
+			serviceAs(f, "User=netmore\nDynamicUser=no\n", "/etc/systemd/system/netmore.service.d/unprivileged.conf", "[Service]\nUser=netmore\n")
+		}, nil, ""},
+		{"service with DynamicUser", func(f *fixture) {
+			serviceAs(f, "User=\nDynamicUser=yes\n", "/etc/systemd/system/netmore.service.d/override.conf", "[Service]\nDynamicUser=yes\n")
+		}, []string{"fail2ban.unprivileged-client"}, "override.conf"},
+		{"service runs as root, doctor as a user", func(f *fixture) {
+			f.env.UID = 1000
+			serviceAs(f, "User=\nDynamicUser=no\n", "", "")
+		}, nil, ""},
 		{"maxretry in log mode", func(f *fixture) {
 			f.cfg.Fail2ban.Mode = "log"
 			f.file("/etc/fail2ban/jail.local", "[netmore]\nmaxretry = 3\n")

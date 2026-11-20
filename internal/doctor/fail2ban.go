@@ -3,6 +3,7 @@ package doctor
 import (
 	"context"
 	"fmt"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -133,9 +134,8 @@ func (d *doctor) checkFail2ban(ctx context.Context) {
 			d.warn("fail2ban.not-running", "fail2ban is installed but not running: NetMore's ban requests are not applied.",
 				"sudo systemctl enable --now fail2ban")
 		}
-		if cfg.Mode != "log" && d.env.UID != 0 {
-			d.warn("fail2ban.unprivileged-client", fmt.Sprintf("NetMore runs as uid %d but fail2ban.mode %s talks to fail2ban's root-only socket.", d.env.UID, cfg.Mode),
-				"Set fail2ban.mode: log; the netmore jail picks bans up from "+cfg.LogPath+".")
+		if cfg.Mode != "log" {
+			d.checkUnprivilegedClient(ctx, cfg.Mode, cfg.LogPath)
 		}
 		if cfg.Mode != "log" && d.env.Systemd {
 			// The unit's PrivateTmp and ProtectHome hide these trees; a
@@ -206,6 +206,30 @@ func (d *doctor) checkFail2ban(ctx context.Context) {
 	if bt, ok := f2bDuration(j.Opt("bantime")); ok && bt > 0 && bt < time.Hour {
 		d.info("fail2ban.bantime-short", fmt.Sprintf("The %s jail bans for %s only; NetMore re-bans a source at most once an hour, so a returning scanner gets through in between.", cfg.Jail, bt),
 			fmt.Sprintf("Raise bantime in %s/jail.d/%s.local, or enable bantime.increment.", f2bDir, cfg.Jail))
+	}
+}
+
+// checkUnprivilegedClient warns when NetMore runs as a user other than root
+// while fail2ban.mode needs fail2ban's root-only socket. The account systemd
+// starts the service as decides, not the doctor's own uid: `sudo make
+// install-unprivileged` runs the doctor as root right after adding the
+// drop-in that changes it.
+func (d *doctor) checkUnprivilegedClient(ctx context.Context, mode, logPath string) {
+	user, file, ok := d.serviceUser(ctx)
+	switch {
+	case ok && user != "root":
+		where := ""
+		if file != "" {
+			where = " (set in " + file + ")"
+		}
+		fix := "Set fail2ban.mode: log, then sudo systemctl restart netmore; the netmore jail picks bans up from " + logPath + "."
+		if path.Base(file) == "unprivileged.conf" {
+			fix += "\nOr run NetMore as root again: sudo rm " + file + " && sudo systemctl daemon-reload && sudo systemctl restart netmore"
+		}
+		d.warn("fail2ban.unprivileged-client", fmt.Sprintf("The netmore service runs as user %s%s, but fail2ban.mode %s talks to fail2ban's root-only socket: every ban fails with \"Permission denied to socket\".", user, where, mode), fix)
+	case !ok && d.env.UID != 0:
+		d.warn("fail2ban.unprivileged-client", fmt.Sprintf("NetMore runs as uid %d but fail2ban.mode %s talks to fail2ban's root-only socket.", d.env.UID, mode),
+			"Set fail2ban.mode: log; the netmore jail picks bans up from "+logPath+".")
 	}
 }
 

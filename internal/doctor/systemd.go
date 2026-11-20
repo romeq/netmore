@@ -1,6 +1,10 @@
 package doctor
 
-import "context"
+import (
+	"context"
+	"regexp"
+	"strings"
+)
 
 func (d *doctor) checkSystemd(context.Context) {
 	const local = "/etc/systemd/system/netmore.service"
@@ -14,4 +18,42 @@ func (d *doctor) checkSystemd(context.Context) {
 			return
 		}
 	}
+}
+
+var reUnitUser = regexp.MustCompile(`(?m)^\s*(User|DynamicUser)\s*=`)
+
+// serviceUser returns the account systemd starts netmore.service as ("root"
+// when it sets none) and the unit file or drop-in that decides it, when one
+// does. ok is false when the unit is not loaded or systemd cannot be asked;
+// the doctor's own uid is then the best guess.
+func (d *doctor) serviceUser(ctx context.Context) (user, file string, ok bool) {
+	if !d.env.Systemd || d.env.InContainer {
+		return "", "", false
+	}
+	out, err := d.env.run(ctx, "systemctl", "show", "--property=LoadState,User,DynamicUser,FragmentPath,DropInPaths", "netmore.service")
+	if err != nil {
+		return "", "", false
+	}
+	p := map[string]string{}
+	for _, l := range strings.Split(string(out), "\n") {
+		if k, v, found := strings.Cut(strings.TrimSpace(l), "="); found {
+			p[k] = v
+		}
+	}
+	if p["LoadState"] != "loaded" {
+		return "", "", false
+	}
+	switch user = p["User"]; {
+	case user == "" && isTrue(p["DynamicUser"]):
+		user = "netmore" // DynamicUser names the user after the unit
+	case user == "" || user == "0":
+		user = "root"
+	}
+	// Drop-ins apply after the unit file, in the order systemd lists them.
+	for _, f := range append([]string{p["FragmentPath"]}, strings.Fields(p["DropInPaths"])...) {
+		if f != "" && reUnitUser.MatchString(d.env.read(f)) {
+			file = f
+		}
+	}
+	return user, file, true
 }
