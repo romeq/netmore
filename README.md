@@ -145,9 +145,9 @@ sudo make install
 your own changes live in `/etc`), a logrotate config in `/etc/logrotate.d`, and the
 example files for Kubernetes, Podman and log shippers in `/usr/local/share/doc/netmore`.
 It ends by running `netmore doctor`. `PREFIX`, `BINDIR`, `SYSCONFDIR` and `DATADIR`
-change the layout (the unit's paths follow; prefixes other than `/usr` and `/usr/local`
-put systemd files under `/etc`), and `DESTDIR` stages a package root. Then set a
-notification target and start it:
+change the layout (paths in the installed files follow; prefixes other than `/usr` and
+`/usr/local` put systemd files under `/etc`), and `DESTDIR` stages a package root. Then
+set a notification target and start it:
 
 ```bash
 sudoedit /etc/netmore/netmore.yaml
@@ -173,9 +173,12 @@ Puppet) is kept, and the install says where the new version is:
 netmore install: kept /etc/logrotate.d/netmore (changed locally); the new version is /usr/local/share/netmore/dist/etc/logrotate.d/netmore — compare with: diff -u /etc/logrotate.d/netmore /usr/local/share/netmore/dist/etc/logrotate.d/netmore
 ```
 
-Installs made by earlier versions are recognised: their unit in `/etc/systemd/system` is
-removed if unchanged (and `systemctl enable` is redone for the new location), otherwise
-kept with a note that it now overrides the shipped unit.
+Installs made by earlier versions are recognised: a file installed before those copies
+existed counts as unchanged if it matches a version of it in the checkout's git history
+(a release tarball or shallow clone may lack that history; the file is then kept as if
+changed). Their unit in `/etc/systemd/system` is removed if unchanged (and
+`systemctl enable` is redone for the new location), otherwise kept with a note that it
+now overrides the shipped unit.
 
 `sudo make uninstall` stops and removes the service and the files it installed, but keeps
 the configuration, the event store, the ban log, the `netmore` user and every file you
@@ -653,7 +656,8 @@ internal/config     YAML config with defaults and validation
 internal/sdnotify   systemd readiness, status and watchdog notifications
 contrib/            fail2ban jail, filter and action; systemd unit, drop-in, tmpfiles, sysusers;
                     logrotate; Docker config; Podman Quadlet; Kubernetes DaemonSet; log shippers;
-                    install/conffile.sh (keeps locally changed files on install and upgrade)
+                    install/conffile.sh (keeps locally changed files on install and upgrade),
+                    install/host.sh (systemctl, netmore doctor and other steps on the host)
 ```
 
 ```bash
