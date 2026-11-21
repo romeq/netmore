@@ -56,7 +56,7 @@ func (d *doctor) info(id, msg, fix string) { d.add(Info, id, msg, fix) }
 func Run(ctx context.Context, cfg *config.Config, env *Env) []Finding {
 	d := &doctor{cfg: cfg, env: env}
 	d.facts = gatherFacts(ctx, env)
-	host := []func(context.Context){d.checkSSH, d.checkFail2ban, d.checkLogrotate, d.checkShippers, d.checkSystemd}
+	host := []func(context.Context){d.checkSSH, d.checkFail2ban, d.checkLogrotate, d.checkShippers, d.checkSystemd, d.checkUpgrade}
 	if env.InContainer {
 		d.info("env.container", "Running in a container: checks of the host's fail2ban, sshd, systemd, logrotate and log shippers are skipped.",
 			"Run `netmore doctor` on the host as well if NetMore's binary is installed there.")
