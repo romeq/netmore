@@ -24,12 +24,21 @@ type Config struct {
 // databases are configured, location and network owner. No external
 // lookup service is contacted besides the system DNS resolver.
 type Resolver struct {
-	cfg   Config
-	city  *maxminddb.Reader
-	asn   *maxminddb.Reader
-	mu    sync.Mutex
-	cache map[netip.Addr]cached
+	cfg        Config
+	city       *maxminddb.Reader
+	asn        *maxminddb.Reader
+	lookupAddr func(context.Context, string) ([]string, error)
+	mu         sync.Mutex
+	cache      map[netip.Addr]cached
+	// Time owed for reverse lookups, repaid at a fifth of wall-clock time.
+	debt   time.Duration
+	debtAt time.Time
 }
+
+// rdnsShare: reverse lookups may take a fifth of the engine's time. A
+// scanner can make every lookup hit the timeout (its own PTR zone, many
+// source addresses), and the engine does nothing else while it waits.
+const rdnsShare = 5
 
 type cached struct {
 	o  event.Origin
@@ -40,7 +49,7 @@ func New(cfg Config) (*Resolver, error) {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 2 * time.Second
 	}
-	r := &Resolver{cfg: cfg, cache: map[netip.Addr]cached{}}
+	r := &Resolver{cfg: cfg, cache: map[netip.Addr]cached{}, lookupAddr: net.DefaultResolver.LookupAddr}
 	var err error
 	if cfg.CityDB != "" {
 		if r.city, err = maxminddb.Open(cfg.CityDB); err != nil {
@@ -87,12 +96,19 @@ func (r *Resolver) Lookup(ctx context.Context, ip netip.Addr) event.Origin {
 	r.mu.Unlock()
 
 	o := event.Origin{IP: ip.String(), Network: classify(ip)}
+	skipped := false
 	if r.cfg.ReverseDNS {
-		ctx, cancel := context.WithTimeout(ctx, r.cfg.Timeout)
-		names, _ := net.DefaultResolver.LookupAddr(ctx, ip.String())
-		cancel()
-		for _, n := range names {
-			o.ReverseDNS = append(o.ReverseDNS, strings.TrimSuffix(n, "."))
+		if skipped = !r.rdnsAllowed(time.Now()); !skipped {
+			start := time.Now()
+			ctx, cancel := context.WithTimeout(ctx, r.cfg.Timeout)
+			names, _ := r.lookupAddr(ctx, ip.String())
+			cancel()
+			r.mu.Lock()
+			r.debt += time.Since(start)
+			r.mu.Unlock()
+			for _, n := range names {
+				o.ReverseDNS = append(o.ReverseDNS, strings.TrimSuffix(n, "."))
+			}
 		}
 	}
 	if r.city != nil {
@@ -121,6 +137,9 @@ func (r *Resolver) Lookup(ctx context.Context, ip netip.Addr) event.Origin {
 		}
 	}
 
+	if skipped {
+		return o // looked up again once lookups are within budget
+	}
 	r.mu.Lock()
 	if len(r.cache) > 20000 {
 		r.cache = map[netip.Addr]cached{}
@@ -128,4 +147,16 @@ func (r *Resolver) Lookup(ctx context.Context, ip netip.Addr) event.Origin {
 	r.cache[ip] = cached{o, time.Now()}
 	r.mu.Unlock()
 	return o
+}
+
+// rdnsAllowed reports whether reverse lookups are within their share of
+// time, allowing a burst of a few timeouts.
+func (r *Resolver) rdnsAllowed(now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.debtAt.IsZero() {
+		r.debt = max(r.debt-now.Sub(r.debtAt)/rdnsShare, 0)
+	}
+	r.debtAt = now
+	return r.debt < 5*r.cfg.Timeout
 }
