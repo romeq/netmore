@@ -8,7 +8,7 @@
 #                           unit file that is gone (older versions installed
 #                           the unit in /etc)
 #   host.sh add-user        create the netmore user and let it read the config
-#   host.sh stop            stop and disable netmore
+#   host.sh stop            stop and disable netmore and its upgrade timer
 #   host.sh doctor          run netmore doctor
 #   host.sh check-fail2ban  check that fail2ban's configuration still loads
 set -eu
@@ -46,6 +46,7 @@ add-user)
 stop)
 	systemd || exit 0
 	systemctl disable --now netmore 2>/dev/null || true
+	systemctl disable --now netmore-upgrade.timer 2>/dev/null || true
 	;;
 doctor)
 	[ -x "$BINDIR/netmore" ] && [ -r "$config" ] || exit 0

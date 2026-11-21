@@ -25,6 +25,10 @@ UNITDIR  = $(SYSCONFDIR)/systemd/system
 FAIL2BAN = $(SYSCONFDIR)/fail2ban
 DOCS     = logging kubernetes podman
 export DESTDIR BINDIR DOCDIR DATADIR SYSCONFDIR SYSUSERSDIR
+# The layout as make arguments. make upgrade, and the netmore-upgrade that
+# make install leaves, install new versions with the same layout.
+LAYOUT = PREFIX=$(PREFIX) BINDIR=$(BINDIR) DOCDIR=$(DOCDIR) DATADIR=$(DATADIR) SYSCONFDIR=$(SYSCONFDIR) \
+	SYSTEMDDIR=$(SYSTEMDDIR) TMPFILESDIR=$(TMPFILESDIR) SYSUSERSDIR=$(SYSUSERSDIR)
 
 # Installs, removes and migrates configuration files without overwriting
 # local changes; the top of the script explains how.
@@ -41,7 +45,7 @@ DOCTOR       = $(if $(filter $@,$(LAST_INSTALL)),$(HOST) doctor)
 # The fail2ban jail. Its filter, action and ban log stay while it is installed.
 JAIL = $(FAIL2BAN)/jail.d/netmore.conf $(FAIL2BAN)/jail.d/netmore.local
 
-.PHONY: build test install install-docs install-unprivileged install-fail2ban uninstall uninstall-fail2ban dist docker clean
+.PHONY: build test install install-docs install-unprivileged install-fail2ban upgrade uninstall uninstall-fail2ban dist docker clean
 
 build:
 	go build -trimpath -ldflags '$(LDFLAGS)' -o netmore ./cmd/netmore
@@ -49,15 +53,26 @@ build:
 test:
 	go test ./...
 	sh contrib/install/test.sh
+	sh contrib/install/upgrade-test.sh
 
 install: build install-docs
 	install -d -m 0755 $(DESTDIR)$(BINDIR)
 	install -d -m 0750 $(DESTDIR)$(SYSCONFDIR)/netmore $(DESTDIR)/var/lib/netmore $(DESTDIR)/var/log/netmore
 	install -m 0755 netmore $(DESTDIR)$(BINDIR)/netmore
+	@# netmore-upgrade: make upgrade with this checkout and layout filled in.
+	sed -e "s|^checkout=\$$|checkout='$(CURDIR)'|" -e "s|^layout=\$$|layout='$(LAYOUT)'|" \
+		contrib/install/upgrade.sh >$(DESTDIR)$(BINDIR)/netmore-upgrade
+	chmod 0755 $(DESTDIR)$(BINDIR)/netmore-upgrade
 	[ -e $(DESTDIR)$(SYSCONFDIR)/netmore/netmore.yaml ] || install -m 0640 netmore.example.yaml $(DESTDIR)$(SYSCONFDIR)/netmore/netmore.yaml
 	$(CONFFILE) install contrib/systemd/netmore.service $(SYSTEMDDIR)/netmore.service
 	$(CONFFILE) install contrib/systemd/netmore.tmpfiles $(TMPFILESDIR)/netmore.conf
 	$(CONFFILE) install contrib/logrotate/netmore $(SYSCONFDIR)/logrotate.d/netmore
+	$(CONFFILE) install contrib/systemd/netmore-upgrade.service $(SYSTEMDDIR)/netmore-upgrade.service
+	$(CONFFILE) install contrib/systemd/netmore-upgrade.timer $(SYSTEMDDIR)/netmore-upgrade.timer
+	@# What is installed, for make upgrade (empty outside a git checkout).
+	install -d -m 0755 $(DESTDIR)$(DATADIR)
+	git -c safe.directory='$(CURDIR)' rev-parse HEAD >$(DESTDIR)$(DATADIR)/installed-commit 2>/dev/null || \
+		rm -f $(DESTDIR)$(DATADIR)/installed-commit
 	touch $(DESTDIR)/var/log/netmore/bans.log
 ifneq ($(SYSTEMDDIR),$(UNITDIR))
 	@# Older versions installed the unit in /etc, where it overrides this one.
@@ -96,11 +111,20 @@ install-fail2ban:
 	@echo "Now reload fail2ban: sudo fail2ban-client reload"
 	$(DOCTOR)
 
+# Upgrades to the newest commit of the branch this checkout follows, checks
+# and restarts it, and rolls back a version that does not start. TO=BRANCH
+# follows another branch; TO=COMMIT or TO=TAG installs that version and pins
+# the checkout there. contrib/install/upgrade.sh explains the rest.
+upgrade:
+	NETMORE_CHECKOUT='$(CURDIR)' NETMORE_LAYOUT='$(LAYOUT)' sh contrib/install/upgrade.sh $(TO)
+
 # Keeps the configuration, the event store, the ban log, the netmore user,
 # every file you changed, and the fail2ban integration (uninstall-fail2ban).
 uninstall:
 	$(HOST) stop
-	rm -f $(DESTDIR)$(BINDIR)/netmore
+	rm -f $(DESTDIR)$(BINDIR)/netmore $(DESTDIR)$(BINDIR)/netmore-upgrade $(DESTDIR)$(DATADIR)/installed-commit
+	$(CONFFILE) remove contrib/systemd/netmore-upgrade.service $(SYSTEMDDIR)/netmore-upgrade.service
+	$(CONFFILE) remove contrib/systemd/netmore-upgrade.timer $(SYSTEMDDIR)/netmore-upgrade.timer
 	$(CONFFILE) remove contrib/systemd/netmore.service $(SYSTEMDDIR)/netmore.service
 	$(CONFFILE) remove contrib/systemd/netmore.tmpfiles $(TMPFILESDIR)/netmore.conf $(JAIL)
 	$(CONFFILE) remove contrib/logrotate/netmore $(SYSCONFDIR)/logrotate.d/netmore
