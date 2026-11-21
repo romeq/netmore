@@ -35,6 +35,42 @@ jobs:
       - run: sh contrib/install/test.sh
       - run: sh contrib/install/upgrade-test.sh
 
+  # Known vulnerabilities in the modules NetMore uses, and a short run of every
+  # fuzz target (`go test` above only replays their saved inputs). The parsers
+  # read packets and log lines an attacker controls, as root.
+  security:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The newest Go, so that a vulnerability reported here is one in a
+      # module or not yet fixed in Go itself.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      - name: Install libpcap
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpcap-dev
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+      - name: Fuzz each target for 30s
+        run: |
+          go test -list '^Fuzz' ./... | while read -r name pkg _; do
+            case $name in
+              Fuzz*) targets="$targets $name" ;;
+              ok)
+                for t in $targets; do
+                  echo "::group::$pkg $t"
+                  go test "$pkg" -run '^$' -fuzz "^$t\$" -fuzztime 30s || exit 1
+                  echo "::endgroup::"
+                done
+                targets= ;;
+            esac
+          done
+      - name: Show the failing input to commit under testdata/fuzz
+        if: failure()
+        run: git status --porcelain --untracked-files=all -- '*/testdata/fuzz/*' | cut -c4- | xargs -r -n1 sh -c 'echo "== $0"; cat "$0"'
+
   # make install, make upgrade, rollback, revert and the upgrade timer on the
   # runner's own systemd.
   upgrade:
