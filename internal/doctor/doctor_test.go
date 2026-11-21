@@ -222,6 +222,17 @@ func TestFail2banChecks(t *testing.T) {
 			}
 			f.cmd("fail2ban-client -d", strings.Join(d, "\n"), nil)
 		}, []string{"fail2ban.logfile-missing"}, "other jails"},
+		{"log file missing, logpath left empty", func(f *fixture) {
+			f.cfg.Fail2ban.Enabled = false
+			f.file("/etc/fail2ban/jail.d/netmore.local", "[netmore]\nlogpath =\n")
+			var d []string
+			for _, l := range strings.Split(debian(f), "\n") {
+				if !strings.Contains(l, "addlogpath', '/var/log/netmore") {
+					d = append(d, l)
+				}
+			}
+			f.cmd("fail2ban-client -d", strings.Join(d, "\n"), nil)
+		}, []string{"fail2ban.logfile-missing"}, "other jails"},
 		{"not running", func(f *fixture) { os.RemoveAll(filepath.Join(f.root, "/proc/20")) }, []string{"fail2ban.not-running"}, ""},
 		{"systemctl says inactive", func(f *fixture) {
 			f.env.Systemd = true

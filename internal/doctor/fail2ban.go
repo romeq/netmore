@@ -171,7 +171,7 @@ func (d *doctor) checkFail2ban(ctx context.Context) {
 	j := jails[cfg.Jail]
 	if j != nil && j.Backend != "systemd" && len(j.LogPaths) == 0 {
 		path := cfg.LogPath
-		if v, ok := d.setBy(cfg.Jail, "logpath"); ok {
+		if v, ok := d.setBy(cfg.Jail, "logpath"); ok && len(strings.Fields(v.Value)) > 0 {
 			path = strings.Fields(v.Value)[0]
 		}
 		d.warn("fail2ban.logfile-missing", fmt.Sprintf("The %s jail watches %s, which does not exist. fail2ban refuses to start while it is missing, and that stops all its other jails (sshd included).", cfg.Jail, path),
