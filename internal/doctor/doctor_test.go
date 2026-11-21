@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
@@ -638,21 +639,94 @@ func TestUnitShadowed(t *testing.T) {
 }
 
 func TestUpgradeFailed(t *testing.T) {
-	f := newFixture(t)
-	f.cfg.SSH.Enabled, f.cfg.Capture.Enabled = false, false
-	expect(t, f.run())
-	f.file("/var/lib/netmore/upgrade.state", "failed=abc1234def5678abc1234def5678abc1234def56\n"+
-		"reason=abc1234def56 rejects /etc/netmore/netmore.yaml (netmore check-config)\n"+
-		"time=2026-11-19T04:12:00Z\nretry=sudo netmore-upgrade main\n")
-	fs := f.run()
-	expect(t, fs, "upgrade.failed")
-	got := find(fs, "upgrade.failed")
-	for _, want := range []string{"abc1234def56", "rejects /etc/netmore/netmore.yaml", "2026-11-19"} {
-		if !strings.Contains(got.Message, want) {
-			t.Errorf("message %q lacks %q", got.Message, want)
+	const state = "failed=abc1234def5678abc1234def5678abc1234def56\n" +
+		"reason=abc1234def56 rejects /etc/netmore/netmore.yaml (netmore check-config)\n" +
+		"time=2026-11-19T04:12:00Z\nretry=sudo netmore-upgrade main\n"
+	// The current location, and the one earlier netmore-upgrade versions use.
+	for _, path := range []string{upgradeState, legacyUpgradeState} {
+		f := newFixture(t)
+		f.cfg.SSH.Enabled, f.cfg.Capture.Enabled = false, false
+		expect(t, f.run())
+		f.file(path, state)
+		fs := f.run()
+		expect(t, fs, "upgrade.failed")
+		got := find(fs, "upgrade.failed")
+		for _, want := range []string{"abc1234def56", "rejects /etc/netmore/netmore.yaml", "2026-11-19"} {
+			if !strings.Contains(got.Message, want) {
+				t.Errorf("%s: message %q lacks %q", path, got.Message, want)
+			}
+		}
+		if !strings.Contains(got.Fix, "sudo netmore-upgrade main") || !strings.Contains(got.Fix, "journalctl -u netmore-upgrade") {
+			t.Errorf("%s: fix %q lacks the retry command or the journal", path, got.Fix)
 		}
 	}
-	if !strings.Contains(got.Fix, "sudo netmore-upgrade main") || !strings.Contains(got.Fix, "journalctl -u netmore-upgrade") {
-		t.Errorf("fix %q lacks the retry command or the journal", got.Fix)
+	// The netmore user owns /var/lib/netmore when the service runs
+	// unprivileged: a symlink there is not followed.
+	f := newFixture(t)
+	f.cfg.SSH.Enabled, f.cfg.Capture.Enabled = false, false
+	f.file("/elsewhere", state)
+	f.file("/var/lib/netmore/events.jsonl", "")
+	if err := os.Symlink(filepath.Join(f.root, "/elsewhere"), filepath.Join(f.root, legacyUpgradeState)); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, f.run())
+}
+
+// Fixture files belong to the user running the tests.
+func init() { rootUID = uint32(os.Getuid()) }
+
+func TestConfigFileChecks(t *testing.T) {
+	uid, gid := os.Getuid(), os.Getgid()
+	if gid == 0 {
+		t.Skip("the group checks need a group other than root")
+	}
+	for _, tc := range []struct {
+		name           string
+		group          string // the name of the files' group
+		dir, yaml, env os.FileMode
+		want           []string
+		says           string
+	}{
+		{"as installed", "netmore", 0o750, 0o640, 0o600, nil, ""},
+		{"env world-readable behind a closed directory", "netmore", 0o750, 0o640, 0o604, nil, ""},
+		{"env world-readable", "netmore", 0o755, 0o640, 0o604, []string{"config.secrets-readable"}, "netmore.env can be read by every user"},
+		{"config world-readable", "netmore", 0o755, 0o644, 0o600, []string{"config.secrets-readable"}, "netmore.yaml can be read by every user"},
+		{"group-readable by another group", "adm", 0o750, 0o640, 0o640, []string{"config.secrets-readable", "config.secrets-readable"}, "group adm"},
+		{"directory world-writable", "netmore", 0o777, 0o640, 0o600, []string{"config.writable"}, "/etc/netmore can be changed by group netmore and every user"},
+		{"config group-writable", "netmore", 0o750, 0o660, 0o600, []string{"config.writable"}, "netmore.yaml can be changed by group netmore"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.cfg.SSH.Enabled, f.cfg.Capture.Enabled = false, false
+			f.file("/etc/passwd", fmt.Sprintf("admin:x:%d:%d::/home/admin:/bin/sh\n", uid, gid))
+			f.file("/etc/group", fmt.Sprintf("root:x:0:\n%s:x:%d:\n", tc.group, gid))
+			f.file(configFile, "hostname: web1\n").file(envFile, "TOKEN=x\n")
+			for p, m := range map[string]os.FileMode{configDir: tc.dir, configFile: tc.yaml, envFile: tc.env} {
+				if err := os.Chmod(filepath.Join(f.root, p), m); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fs := f.run()
+			expect(t, fs, tc.want...)
+			if tc.says != "" && !slices.ContainsFunc(fs, func(f Finding) bool { return strings.Contains(f.Message, tc.says) }) {
+				t.Errorf("no finding says %q", tc.says)
+			}
+		})
+	}
+
+	// Owned by a user who is not root.
+	f := newFixture(t)
+	f.cfg.SSH.Enabled, f.cfg.Capture.Enabled = false, false
+	f.file("/etc/passwd", fmt.Sprintf("admin:x:%d:%d::/home/admin:/bin/sh\n", uid, gid))
+	f.file("/etc/group", fmt.Sprintf("netmore:x:%d:\n", gid))
+	f.file(configFile, "hostname: web1\n")
+	os.Chmod(filepath.Join(f.root, configDir), 0o750)
+	os.Chmod(filepath.Join(f.root, configFile), 0o640)
+	rootUID++
+	defer func() { rootUID-- }()
+	fs := f.run()
+	expect(t, fs, "config.writable", "config.writable")
+	if w := find(fs, "config.writable"); !strings.Contains(w.Message, "its owner admin") || !strings.Contains(w.Fix, "sudo chown root") {
+		t.Errorf("%+v", w)
 	}
 }
