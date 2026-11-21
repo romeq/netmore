@@ -2,6 +2,7 @@ package capture
 
 import (
 	"encoding/binary"
+	"errors"
 	"net"
 	"net/netip"
 	"time"
@@ -18,8 +19,11 @@ type Decoder struct {
 	link       layers.LinkType
 	maxPayload int
 
-	ip4     layers.IPv4
-	ip6     layers.IPv6
+	ip4     ipv4
+	ip6     ipv6
+	route   ip6ext
+	dstopts ip6ext
+	frag    ip6ext
 	tcp     layers.TCP
 	udp     layers.UDP
 	icmp4   layers.ICMPv4
@@ -32,11 +36,84 @@ type Decoder struct {
 
 func NewDecoder(link layers.LinkType, maxPayload int) *Decoder {
 	d := &Decoder{link: link, maxPayload: maxPayload}
-	d.p4 = gopacket.NewDecodingLayerParser(layers.LayerTypeIPv4, &d.ip4, &d.ip6, &d.tcp, &d.udp, &d.icmp4, &d.icmp6, &d.payload)
-	d.p6 = gopacket.NewDecodingLayerParser(layers.LayerTypeIPv6, &d.ip4, &d.ip6, &d.tcp, &d.udp, &d.icmp4, &d.icmp6, &d.payload)
+	d.route.typ, d.dstopts.typ, d.frag.typ = layers.LayerTypeIPv6Routing, layers.LayerTypeIPv6Destination, layers.LayerTypeIPv6Fragment
+	ls := []gopacket.DecodingLayer{&d.ip4, &d.ip6, &d.route, &d.dstopts, &d.frag, &d.tcp, &d.udp, &d.icmp4, &d.icmp6, &d.payload}
+	d.p4 = gopacket.NewDecodingLayerParser(layers.LayerTypeIPv4, ls...)
+	d.p6 = gopacket.NewDecodingLayerParser(layers.LayerTypeIPv6, ls...)
 	d.p4.IgnoreUnsupported = true
 	d.p6.IgnoreUnsupported = true
 	return d
+}
+
+// ipv4 and ipv6 end the parse at an encapsulated IP header (IPv4-in-IPv4,
+// 6in4, 4in6, 6in6): the packet counts as its outer protocol. The inner
+// source is whatever the sender wrote, and this host's stack never accepted
+// that packet, so reading it would let anyone, even behind source-address
+// filtering, have an address of their choice reported and banned.
+type ipv4 struct{ layers.IPv4 }
+
+func (ip *ipv4) NextLayerType() gopacket.LayerType {
+	return untunneled(ip.Protocol, ip.IPv4.NextLayerType())
+}
+
+type ipv6 struct{ layers.IPv6 }
+
+// next is the protocol after the fixed header and any hop-by-hop options,
+// which layers.IPv6 decodes as part of itself.
+func (ip *ipv6) next() layers.IPProtocol {
+	if ip.HopByHop != nil {
+		return ip.HopByHop.NextHeader
+	}
+	return ip.NextHeader
+}
+
+func (ip *ipv6) NextLayerType() gopacket.LayerType {
+	return untunneled(ip.next(), ip.IPv6.NextLayerType())
+}
+
+func untunneled(next layers.IPProtocol, lt gopacket.LayerType) gopacket.LayerType {
+	if next == layers.IPProtocolIPv4 || next == layers.IPProtocolIPv6 {
+		return gopacket.LayerTypeZero
+	}
+	return lt
+}
+
+// ip6ext skips an IPv6 routing or destination options header, or a fragment
+// header that fragments nothing (an atomic fragment), as the host's stack
+// does on its way to the transport header. Probes behind one would otherwise
+// not count as port probes.
+type ip6ext struct {
+	layers.BaseLayer
+	typ  gopacket.LayerType
+	next layers.IPProtocol
+	frag bool // a real fragment: the transport header may be cut, as with IPv4
+}
+
+func (h *ip6ext) CanDecode() gopacket.LayerClass { return h.typ }
+
+func (h *ip6ext) NextLayerType() gopacket.LayerType {
+	if h.frag {
+		return gopacket.LayerTypeFragment
+	}
+	return untunneled(h.next, h.next.LayerType())
+}
+
+func (h *ip6ext) DecodeFromBytes(data []byte, df gopacket.DecodeFeedback) error {
+	if len(data) < 8 {
+		df.SetTruncated()
+		return errors.New("IPv6 extension header truncated")
+	}
+	n := 8
+	if h.typ == layers.LayerTypeIPv6Fragment {
+		// Offset (13 bits), 2 reserved bits, more-fragments flag.
+		h.frag = binary.BigEndian.Uint16(data[2:4])&0xfff9 != 0
+	} else if n = (int(data[1]) + 1) * 8; len(data) < n {
+		df.SetTruncated()
+		return errors.New("IPv6 extension header truncated")
+	}
+	h.next = layers.IPProtocol(data[0])
+	h.BaseLayer = layers.BaseLayer{Contents: data[:n], Payload: data[n:]}
+	return nil
 }
 
 // network strips the link layer and returns the IP datagram and source MAC.
@@ -124,10 +201,19 @@ func (d *Decoder) Decode(data []byte, ts time.Time) (*packet.Packet, bool) {
 		case layers.LayerTypeIPv6:
 			p.Src, _ = netip.AddrFromSlice(d.ip6.SrcIP)
 			p.Dst, _ = netip.AddrFromSlice(d.ip6.DstIP)
+			if p.Src.Is4In6() || p.Dst.Is4In6() {
+				// Not valid on the wire (RFC 4291 2.5.5.2); unmapped, it
+				// would name an IPv4 host that sent nothing.
+				return nil, false
+			}
 			p.TTL = d.ip6.HopLimit
 			p.TOS = d.ip6.TrafficClass
-			p.Proto = uint8(d.ip6.NextHeader)
+			p.Proto = uint8(d.ip6.next())
 			transportPayload = d.ip6.Payload
+		case layers.LayerTypeIPv6Routing, layers.LayerTypeIPv6Destination, layers.LayerTypeIPv6Fragment:
+			h := d.ext(lt)
+			p.Proto = uint8(h.next)
+			transportPayload = h.Payload
 		case layers.LayerTypeTCP:
 			p.SrcPort, p.DstPort = uint16(d.tcp.SrcPort), uint16(d.tcp.DstPort)
 			p.TCP = d.tcpInfo()
@@ -167,6 +253,16 @@ func (d *Decoder) Decode(data []byte, ts time.Time) (*packet.Packet, bool) {
 		p.Payload = append([]byte(nil), transportPayload[:n]...)
 	}
 	return p, true
+}
+
+func (d *Decoder) ext(lt gopacket.LayerType) *ip6ext {
+	switch lt {
+	case layers.LayerTypeIPv6Routing:
+		return &d.route
+	case layers.LayerTypeIPv6Destination:
+		return &d.dstopts
+	}
+	return &d.frag
 }
 
 func (d *Decoder) tcpInfo() *packet.TCP {
@@ -234,6 +330,14 @@ func parseInner(b []byte) *packet.Inner {
 		in.Src = netip.AddrFrom16([16]byte(b[8:24]))
 		in.Dst = netip.AddrFrom16([16]byte(b[24:40]))
 		l4 = b[40:]
+		// Hop-by-hop, routing and destination options, as Decode skips them.
+		for hops := 0; hops < 8 && (in.Proto == 0 || in.Proto == 43 || in.Proto == 60) && len(l4) >= 8; hops++ {
+			n := (int(l4[1]) + 1) * 8
+			if len(l4) < n {
+				break
+			}
+			in.Proto, l4 = l4[0], l4[n:]
+		}
 	default:
 		return nil
 	}

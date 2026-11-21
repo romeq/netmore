@@ -33,10 +33,28 @@ type LiveOptions struct {
 	BufferSize  int
 }
 
+// Live captures on one interface. A pcap handle is not safe for concurrent
+// use, and gopacket's Stats hands the C handle to libpcap without a lock,
+// also after Close has freed it (a crash Go cannot recover). So only the
+// goroutine that reads, and then closes, the handle touches it; it refreshes
+// the kernel's counters for Stats as it goes.
 type Live struct {
-	handle *pcap.Handle
-	name   string
+	h        pcapHandle
+	name     string
+	statsAt  time.Time
+	received atomic.Int64
+	dropped  atomic.Int64
 }
+
+// pcapHandle is the part of *pcap.Handle that Live uses.
+type pcapHandle interface {
+	ReadPacketData() ([]byte, gopacket.CaptureInfo, error)
+	LinkType() layers.LinkType
+	Stats() (*pcap.Stats, error)
+	Close()
+}
+
+const statsEvery = 5 * time.Second
 
 func OpenLive(o LiveOptions) (*Live, error) {
 	in, err := pcap.NewInactiveHandle(o.Interface)
@@ -67,22 +85,33 @@ func OpenLive(o LiveOptions) (*Live, error) {
 			return nil, fmt.Errorf("bpf %q: %w", o.BPF, err)
 		}
 	}
-	return &Live{handle: h, name: o.Interface}, nil
+	return &Live{h: h, name: o.Interface}, nil
 }
 
+// ReadPacketData, LinkType and Close must be called from one goroutine.
 func (l *Live) ReadPacketData() ([]byte, gopacket.CaptureInfo, error) {
-	return l.handle.ReadPacketData()
+	data, ci, err := l.h.ReadPacketData()
+	at := ci.Timestamp
+	if err != nil {
+		at = time.Now()
+	}
+	if at.Sub(l.statsAt) >= statsEvery || at.Before(l.statsAt) {
+		l.statsAt = at
+		if s, err := l.h.Stats(); err == nil {
+			l.received.Store(int64(s.PacketsReceived))
+			l.dropped.Store(int64(s.PacketsDropped + s.PacketsIfDropped))
+		}
+	}
+	return data, ci, err
 }
-func (l *Live) LinkType() layers.LinkType { return l.handle.LinkType() }
-func (l *Live) Close()                    { l.handle.Close() }
+func (l *Live) LinkType() layers.LinkType { return l.h.LinkType() }
+func (l *Live) Close()                    { l.h.Close() }
 func (l *Live) Name() string              { return l.name }
 
+// Stats returns the kernel's counters as of the last refresh; it is safe to
+// call from any goroutine, also after Close.
 func (l *Live) Stats() (received, dropped int) {
-	s, err := l.handle.Stats()
-	if err != nil {
-		return 0, 0
-	}
-	return s.PacketsReceived, s.PacketsDropped + s.PacketsIfDropped
+	return int(l.received.Load()), int(l.dropped.Load())
 }
 
 // DefaultInterface picks the interface the host's own traffic uses: the one
@@ -132,23 +161,25 @@ func OpenFile(path string) (*File, error) {
 	if err != nil {
 		return nil, err
 	}
-	br := bufio.NewReaderSize(f, 1<<20)
-	magic, err := br.Peek(4)
-	if err != nil {
-		f.Close()
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	var src Source
-	if magic[0] == 0x0a && magic[1] == 0x0d && magic[2] == 0x0d && magic[3] == 0x0a {
-		src, err = pcapgo.NewNgReader(br, pcapgo.DefaultNgReaderOptions)
-	} else {
-		src, err = pcapgo.NewReader(br)
-	}
+	src, err := readerOf(f)
 	if err != nil {
 		f.Close()
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return &File{f: f, src: src}, nil
+}
+
+// readerOf reads pcap or pcapng from r, by its magic number.
+func readerOf(r io.Reader) (Source, error) {
+	br := bufio.NewReaderSize(r, 1<<20)
+	magic, err := br.Peek(4)
+	if err != nil {
+		return nil, err
+	}
+	if magic[0] == 0x0a && magic[1] == 0x0d && magic[2] == 0x0d && magic[3] == 0x0a {
+		return pcapgo.NewNgReader(br, pcapgo.DefaultNgReaderOptions)
+	}
+	return pcapgo.NewReader(br)
 }
 
 func (f *File) ReadPacketData() ([]byte, gopacket.CaptureInfo, error) {
