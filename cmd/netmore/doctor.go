@@ -92,11 +92,25 @@ func (s *doctorState) save() error {
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o640); err != nil {
+	// A new file, not a fixed name: whoever owns the directory (the netmore
+	// user, when root runs the service by hand in an unprivileged install)
+	// could leave a symlink at a fixed name for root to write through.
+	f, err := os.CreateTemp(filepath.Dir(s.path), ".doctor-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.path)
+	defer os.Remove(f.Name())
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Chmod(0o640)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), s.path)
 }
 
 // due returns the warnings to notify now and updates the state.

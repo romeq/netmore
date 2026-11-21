@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -40,5 +41,32 @@ func TestDoctorNotifyOnChange(t *testing.T) {
 	}
 	if got := s.due([]doctor.Finding{jail}, now.Add(8*24*time.Hour)); len(got) != 1 {
 		t.Fatalf("persisting finding should be re-sent after a week: %v", got)
+	}
+}
+
+// The state directory may belong to another user than the one saving.
+func TestDoctorStateSaveDoesNotFollowSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	if err := os.WriteFile(victim, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "doctor.json")
+	if err := os.Symlink(victim, path+".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	s := loadDoctorState(path)
+	s.Notified["x"] = time.Unix(1, 0)
+	if err := s.save(); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(victim); string(b) != "keep" {
+		t.Fatalf("victim rewritten: %q", b)
+	}
+	if got := loadDoctorState(path); !got.Notified["x"].Equal(time.Unix(1, 0)) {
+		t.Fatalf("state not saved: %+v", got)
+	}
+	if m, _ := filepath.Glob(filepath.Join(dir, ".doctor-*")); len(m) != 0 {
+		t.Fatalf("left behind %v", m)
 	}
 }
