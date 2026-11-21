@@ -131,16 +131,13 @@ func analyzeAuthLog(out io.Writer, path string, threshold int, jsonOut bool) err
 	}
 	var findings []sshmon.Finding
 	tr := sshmon.NewTracker(sshmon.Config{Threshold: threshold, Window: 10 * time.Minute, FinalCounts: true}, func(f sshmon.Finding) { findings = append(findings, f) })
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64<<10), 1<<20)
 	lines := 0
-	for sc.Scan() {
-		if e, ok := sshmon.ParseLine(sc.Text(), now); ok {
+	if err := sshmon.ReadLines(f, 1<<20, func(l []byte) {
+		if e, ok := sshmon.ParseLine(string(l), now); ok {
 			lines++
 			tr.Handle(e)
 		}
-	}
-	if err := sc.Err(); err != nil {
+	}); err != nil {
 		return err
 	}
 	tr.Flush()
