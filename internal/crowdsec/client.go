@@ -129,7 +129,11 @@ func New(cfg Config, version string) (*Client, error) {
 	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.TLSClientConfig = tlsCfg
-	c.http = &http.Client{Timeout: 15 * time.Second, Transport: tr}
+	// The LAPI never redirects; following one would resend the token and the
+	// alert to wherever it points.
+	c.http = &http.Client{Timeout: 15 * time.Second, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
 	return c, nil
 }
 
