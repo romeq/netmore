@@ -2,17 +2,30 @@ package doctor
 
 import (
 	"context"
+	"os"
 	"strings"
 	"time"
 )
 
 // upgradeState is where netmore-upgrade (contrib/install/upgrade.sh) records
 // an upgrade that failed and was rolled back; it is removed on success.
-const upgradeState = "/var/lib/netmore/upgrade.state"
+// Earlier versions wrote legacyUpgradeState, in the directory the netmore
+// user owns when the service runs unprivileged; only a regular file there
+// is read.
+const (
+	upgradeState       = "/var/lib/netmore-upgrade/upgrade.state"
+	legacyUpgradeState = "/var/lib/netmore/upgrade.state"
+)
 
 func (d *doctor) checkUpgrade(context.Context) {
+	text := d.env.read(upgradeState)
+	if !d.env.exists(upgradeState) {
+		if st, err := os.Lstat(d.env.path(legacyUpgradeState)); err == nil && st.Mode().IsRegular() {
+			text = d.env.read(legacyUpgradeState)
+		}
+	}
 	st := map[string]string{}
-	for _, l := range strings.Split(d.env.read(upgradeState), "\n") {
+	for _, l := range strings.Split(text, "\n") {
 		if k, v, ok := strings.Cut(l, "="); ok {
 			st[k] = v
 		}

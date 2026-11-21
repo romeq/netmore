@@ -79,11 +79,15 @@ make -C "$srv" install
 check "binary installed" test -x /usr/local/bin/netmore
 check "netmore-upgrade installed" test -x /usr/local/bin/netmore-upgrade
 check "installed commit recorded" installed "$c0"
-check "upgrade units are valid" systemd-analyze verify \
+check "units are valid" systemd-analyze verify /usr/local/lib/systemd/system/netmore.service \
 	/usr/local/lib/systemd/system/netmore-upgrade.service /usr/local/lib/systemd/system/netmore-upgrade.timer
 check "the timer is not enabled" not systemctl is-enabled --quiet netmore-upgrade.timer
+check "netmore.env is readable by root only" [ "$(stat -c %a /etc/netmore/netmore.env)" = 600 ]
 systemctl enable --now netmore
 check "netmore is running" running
+# The service's own view of the file system, through its mount namespace.
+check "the service cannot read /etc/shadow" [ ! -s "/proc/$(pid)/root/etc/shadow" ]
+check "the service sees the rest of /etc" [ -s "/proc/$(pid)/root/etc/passwd" ]
 
 step "make upgrade to a new commit"
 c1=$(commit "e2e: a harmless change" 'echo >>README.md')
@@ -110,7 +114,8 @@ check "checkout back at the previous commit" at "$c1"
 check "previous commit installed" installed "$c1"
 check "previous unit restored" grep -q '^ExecStart=/usr/local/bin/netmore run' /usr/local/lib/systemd/system/netmore.service
 check "service running again" running
-check "failure recorded" grep -qx "failed=$bad" /var/lib/netmore/upgrade.state
+check "failure recorded" grep -qx "failed=$bad" /var/lib/netmore-upgrade/upgrade.state
+check "state directory is root's alone" [ "$(stat -c %U:%a /var/lib/netmore-upgrade)" = root:755 ]
 check "netmore doctor reports it" sh -c 'netmore doctor -c /etc/netmore/netmore.yaml | grep -q "\[upgrade.failed\]"'
 upgrade /usr/local/bin/netmore-upgrade
 check "unattended run skips the failed commit" [ "$rc" = 0 ]
@@ -121,7 +126,7 @@ c2=$(commit "e2e: fix the unit" 'git checkout HEAD~1 -- contrib/systemd/netmore.
 upgrade /usr/local/bin/netmore-upgrade
 check "exits 0" [ "$rc" = 0 ]
 check "fixed commit installed" installed "$c2"
-check "failure cleared" test ! -e /var/lib/netmore/upgrade.state
+check "failure cleared" test ! -e /var/lib/netmore-upgrade/upgrade.state
 check "service running" running
 
 step "revert to 4268d13, which predates make upgrade"

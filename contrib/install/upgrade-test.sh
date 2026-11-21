@@ -213,6 +213,56 @@ up main
 check "check-config sees netmore.env" [ "$rc" = 0 ]
 check "needs-env: installed" installed_is "$H"
 
+# Root writes the state through whatever is at its path.
+chmod 0775 "$root/state"
+up
+check "group-writable state directory is refused" [ "$rc" = 2 ]
+check "group-writable state: reported" out_has "only $(id -un) can write"
+chmod 0755 "$root/state"
+mv "$root/state" "$root/state.real"
+ln -s "$root/state.real" "$root/state"
+up
+check "symlinked state directory is refused" [ "$rc" = 2 ]
+rm "$root/state"
+mv "$root/state.real" "$root/state"
+
+# netmore.verifySignatures: only commits git verify-commit accepts.
+if command -v ssh-keygen >/dev/null; then
+	ssh-keygen -q -t ed25519 -N '' -C test -f "$t/signer"
+	printf 'test@example.invalid namespaces="git" %s\n' "$(cat "$t/signer.pub")" >"$t/allowed"
+	git -C "$t/srv" config netmore.verifySignatures true
+	git -C "$t/srv" config gpg.ssh.allowedSignersFile "$t/allowed"
+	U=$(c ok unsigned)
+	n=$(installs)
+	up
+	check "unsigned commit is refused" [ "$rc" = 1 ]
+	check "unsigned: reported" out_has "verify-commit does not accept"
+	check "unsigned: nothing installed" [ "$(installs)" = "$n" ]
+	check "unsigned: checkout stays" head_is "$H"
+	check "unsigned: failure recorded" failed_is "$U"
+	# signed MESSAGE KEY: a commit signed with KEY, pushed to main
+	signed() {
+		echo "$1" >>history
+		gitc add -A
+		gitc -c gpg.format=ssh -c user.signingkey="$2" commit -q -S -m "$1"
+		gitc push -q origin HEAD:main >/dev/null 2>&1
+		gitc rev-parse HEAD
+	}
+	ssh-keygen -q -t ed25519 -N '' -C other -f "$t/other"
+	O=$(signed other-key "$t/other")
+	up
+	check "commit signed with a key not allowed is refused" [ "$rc" = 1 ]
+	check "other key: nothing installed" [ "$(installs)" = "$n" ]
+	check "other key: failure recorded" failed_is "$O"
+	S=$(signed signed "$t/signer")
+	up
+	check "signed commit is installed" [ "$rc" = 0 ]
+	check "signed: installed" installed_is "$S"
+	check "signed: failure cleared" [ ! -e "$root/state/upgrade.state" ]
+	git -C "$t/srv" config --unset netmore.verifySignatures
+	H=$S
+fi
+
 up "$R"
 check "commit before the minimum is refused" [ "$rc" = 2 ]
 check "minimum: reported" out_has "predates"
