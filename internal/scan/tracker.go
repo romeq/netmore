@@ -23,7 +23,12 @@ type Config struct {
 	DormantTTL  time.Duration
 	FlowIdle    time.Duration
 	MaxSessions int
-	MaxFlows    int
+	// MaxFlows caps the TCP, UDP and IP-protocol flows and ICMP probes held.
+	MaxFlows int
+	// MaxRecords caps the targets and port records all sessions hold; one
+	// session holds at most maxSessionRecords. Sources can be spoofed, so
+	// without a cap a flood of probes would exhaust memory.
+	MaxRecords int
 	// AlertDelay holds the early alert briefly so the host's replies to the
 	// probes that triggered it are included.
 	AlertDelay time.Duration
@@ -41,6 +46,7 @@ func DefaultConfig() Config {
 		FlowIdle:          5 * time.Minute,
 		MaxSessions:       100000,
 		MaxFlows:          500000,
+		MaxRecords:        1 << 20,
 		AlertDelay:        time.Second,
 	}
 }
@@ -130,9 +136,20 @@ type Tracker struct {
 	other    map[protoKey]*flow
 	icmp     map[icmpKey]*icmpProbe
 	recent   []*Session
+	records  int // targets and records held by live sessions
 	now      time.Time
 	lastGC   time.Time
+	// When a full table last forced a flow collection or an eviction; they
+	// walk every entry, so a flood must not trigger them per packet.
+	fullGC, fullEvict time.Time
 }
+
+const (
+	maxSessionRecords = 1 << 18 // a full -p- SYN and UDP scan of two addresses
+	maxRecent         = 1024    // finished sessions kept for decoy matching
+	maxDecoyChecks    = 1024    // live sessions compared per decoy search
+	maxDecoys         = 32
+)
 
 // NewTracker creates a tracker. isLocal reports which addresses belong to the
 // monitored host; nil means unknown, in which case any destination can be a
@@ -162,6 +179,9 @@ func NewTracker(cfg Config, isLocal, skip func(netip.Addr) bool, emit func(*Repo
 	}
 	if cfg.MaxFlows <= 0 {
 		cfg.MaxFlows = d.MaxFlows
+	}
+	if cfg.MaxRecords <= 0 {
+		cfg.MaxRecords = d.MaxRecords
 	}
 	if cfg.AlertDelay <= 0 {
 		cfg.AlertDelay = d.AlertDelay
@@ -220,7 +240,10 @@ func (t *Tracker) session(p *packet.Packet) *Session {
 		return s
 	}
 	if len(t.sessions) >= t.cfg.MaxSessions {
-		t.evict()
+		if !t.now.Before(t.fullEvict.Add(time.Second)) {
+			t.fullEvict = t.now
+			t.evict(nil)
+		}
 		if len(t.sessions) >= t.cfg.MaxSessions {
 			return nil
 		}
@@ -231,29 +254,97 @@ func (t *Tracker) session(p *packet.Packet) *Session {
 }
 
 // evict drops the least recently active tenth of sessions that never
-// qualified as scans.
-func (t *Tracker) evict() {
+// qualified as scans, except keep.
+func (t *Tracker) evict(keep *Session) {
 	var idle []*Session
 	for _, s := range t.sessions {
-		if !s.alerted {
+		if !s.alerted && s != keep {
 			idle = append(idle, s)
 		}
 	}
 	sort.Slice(idle, func(i, j int) bool { return idle[i].last.Before(idle[j].last) })
 	for _, s := range idle[:len(idle)/10+min(1, len(idle))] {
-		s.done = true
-		delete(t.sessions, s.src)
+		t.drop(s)
 	}
 }
 
-func (t *Tracker) put(m map[flowKey]*flow, f *flow) {
-	if len(t.tcp)+len(t.udp)+len(t.other) >= t.cfg.MaxFlows {
-		t.gcFlows()
-		if len(t.tcp)+len(t.udp)+len(t.other) >= t.cfg.MaxFlows {
-			return
+// drop ends s without a report and returns its records to the budget.
+func (t *Tracker) drop(s *Session) {
+	s.done = true
+	delete(t.sessions, s.src)
+	t.records -= s.records
+	s.records = 0
+}
+
+// charge takes one target or record from s's and the tracker's budget.
+func (t *Tracker) charge(s *Session) bool {
+	if s.records < maxSessionRecords && t.records >= t.cfg.MaxRecords && !t.now.Before(t.fullEvict.Add(time.Second)) {
+		t.fullEvict = t.now
+		t.reclaim(s)
+	}
+	if s.records >= maxSessionRecords || t.records >= t.cfg.MaxRecords {
+		s.capped = true
+		return false
+	}
+	s.records++
+	t.records++
+	return true
+}
+
+// reclaim frees budget for s, which a flood of spoofed sources could
+// otherwise keep from ever qualifying: first from sessions that never
+// qualified, then by reporting the largest other scan early.
+func (t *Tracker) reclaim(s *Session) {
+	t.evict(s)
+	if t.records < t.cfg.MaxRecords {
+		return
+	}
+	var big *Session
+	for _, o := range t.sessions {
+		if o != s && o.alerted && (big == nil || o.records > big.records) {
+			big = o
 		}
 	}
-	m[f.key] = f
+	if big != nil {
+		t.finalize(big)
+	}
+}
+
+// target returns s's state for addr, or nil once the budget is spent.
+func (t *Tracker) target(s *Session, addr netip.Addr) *target {
+	if tg := s.targets[addr]; tg != nil {
+		return tg
+	}
+	if !t.charge(s) {
+		return nil
+	}
+	return s.target(addr)
+}
+
+// record returns the record for k, or nil once the budget is spent.
+func (t *Tracker) record(s *Session, tg *target, k recKey, at time.Time) *record {
+	if tg.recs[k] == nil && !t.charge(s) {
+		return nil
+	}
+	return s.record(tg, k, at)
+}
+
+// room reports whether another flow or ICMP probe fits under MaxFlows.
+func (t *Tracker) room() bool {
+	if t.Flows()+len(t.icmp) < t.cfg.MaxFlows {
+		return true
+	}
+	if !t.now.Before(t.fullGC.Add(time.Second)) {
+		t.fullGC = t.now
+		t.gcFlows()
+	}
+	return t.Flows()+len(t.icmp) < t.cfg.MaxFlows
+}
+
+func (t *Tracker) put(m map[flowKey]*flow, f *flow) {
+	if t.room() {
+		m[f.key] = f
+	}
 }
 
 func (t *Tracker) qualifies(s *Session) bool {
@@ -356,7 +447,11 @@ func (t *Tracker) tcpNew(p *packet.Packet, k flowKey) {
 		return
 	}
 	s.touch(p.Time)
-	tg := s.target(p.Dst)
+	tg := t.target(s, p.Dst)
+	if tg == nil {
+		s.countProbe(p, !p.TCP.StackOptions())
+		return
+	}
 	f := &flow{key: k, sess: s, tg: tg, start: p.Time, last: p.Time, seq: p.TCP.Seq, flags: fl}
 
 	if name := osProbeTCP(p); name != "" {
@@ -383,7 +478,12 @@ func (t *Tracker) tcpNew(p *packet.Packet, k flowKey) {
 		t.put(t.tcp, f)
 		return
 	}
-	rec := s.record(tg, recKey{pk, tech}, p.Time)
+	rec := t.record(s, tg, recKey{pk, tech}, p.Time)
+	if rec == nil {
+		s.countProbe(p, raw)
+		t.maybeAlert(s)
+		return
+	}
 	rec.probes++
 	rec.last = p.Time
 	if tech == TechCustom {
@@ -530,8 +630,9 @@ func (t *Tracker) unprobe(f *flow) {
 	if rec := f.rec; rec != nil {
 		rec.probes -= f.probes
 		rec.flows--
-		if rec.flows <= 0 {
-			f.sess.dropRecord(f.tg, rec)
+		if rec.flows <= 0 && !f.sess.done && f.sess.dropRecord(f.tg, rec) {
+			f.sess.records--
+			t.records--
 		}
 	}
 	f.kind, f.sess, f.tg, f.rec = flowPassive, nil, nil, nil
@@ -613,7 +714,11 @@ func (t *Tracker) handleUDP(p *packet.Packet) {
 		return
 	}
 	s.touch(p.Time)
-	tg := s.target(p.Dst)
+	tg := t.target(s, p.Dst)
+	if tg == nil {
+		s.countProbe(p, true)
+		return
+	}
 	f := &flow{key: k, sess: s, tg: tg, start: p.Time, last: p.Time}
 	if name := osProbeUDP(p); name != "" {
 		s.osSent(name)
@@ -623,7 +728,12 @@ func (t *Tracker) handleUDP(p *packet.Packet) {
 		t.maybeAlert(s)
 		return
 	}
-	rec := s.record(tg, recKey{portKey{packet.ProtoUDP, p.DstPort}, TechUDP}, p.Time)
+	rec := t.record(s, tg, recKey{portKey{packet.ProtoUDP, p.DstPort}, TechUDP}, p.Time)
+	if rec == nil {
+		s.countProbe(p, true)
+		t.maybeAlert(s)
+		return
+	}
 	rec.probes++
 	rec.last = p.Time
 	s.confirm(tg, rec)
@@ -672,7 +782,11 @@ func (t *Tracker) handleICMP(p *packet.Packet) {
 			return
 		}
 		s.touch(p.Time)
-		pr := &icmpProbe{sess: s, tg: s.target(p.Dst), at: p.Time}
+		tg := t.target(s, p.Dst)
+		if tg == nil {
+			return
+		}
+		pr := &icmpProbe{sess: s, tg: tg, at: p.Time}
 		if name := osProbeICMP(p); name != "" && k == packet.EchoRequest && p.Proto == packet.ProtoICMP {
 			s.osSent(name)
 			pr.os = name
@@ -683,7 +797,9 @@ func (t *Tracker) handleICMP(p *packet.Packet) {
 				s.sigs[sigEmptyPing]++
 			}
 		}
-		t.icmp[icmpKey{p.Src, p.Dst, k, p.ICMP.ID, p.ICMP.Seq}] = pr
+		if t.room() {
+			t.icmp[icmpKey{p.Src, p.Dst, k, p.ICMP.ID, p.ICMP.Seq}] = pr
+		}
 		t.maybeAlert(s)
 	case packet.EchoReply, packet.TimestampReply, packet.MaskReply:
 		key := icmpKey{p.Dst, p.Src, replyKind(k), p.ICMP.ID, p.ICMP.Seq}
@@ -760,7 +876,9 @@ func (t *Tracker) handleOther(p *packet.Packet) {
 	}
 	k := protoKey{p.Src, p.Dst, p.Proto}
 	if t.outbound(p) {
-		t.other[k] = &flow{start: p.Time, last: p.Time}
+		if t.room() {
+			t.other[k] = &flow{start: p.Time, last: p.Time}
+		}
 		return
 	}
 	if !t.isTarget(p.Dst) || !p.Dst.IsGlobalUnicast() && !p.Dst.IsLoopback() && !p.Dst.IsPrivate() {
@@ -771,13 +889,22 @@ func (t *Tracker) handleOther(p *packet.Packet) {
 		return
 	}
 	s.touch(p.Time)
-	tg := s.target(p.Dst)
-	rec := s.record(tg, recKey{portKey{protoIP, uint16(p.Proto)}, TechIPProto}, p.Time)
+	s.countProbe(p, true)
+	tg := t.target(s, p.Dst)
+	if tg == nil {
+		return
+	}
+	rec := t.record(s, tg, recKey{portKey{protoIP, uint16(p.Proto)}, TechIPProto}, p.Time)
+	if rec == nil {
+		t.maybeAlert(s)
+		return
+	}
 	rec.probes++
 	rec.last = p.Time
 	s.confirm(tg, rec)
-	s.countProbe(p, true)
-	t.other[k] = &flow{kind: flowProbe, sess: s, tg: tg, rec: rec, start: p.Time, last: p.Time, probes: 1}
+	if t.room() {
+		t.other[k] = &flow{kind: flowProbe, sess: s, tg: tg, rec: rec, start: p.Time, last: p.Time, probes: 1}
+	}
 	t.maybeAlert(s)
 }
 
@@ -796,8 +923,7 @@ func (t *Tracker) Tick(now time.Time) {
 		case s.alerted && !s.alertSent && !t.now.Before(s.alertDue):
 			t.sendAlert(s)
 		case !s.alerted && idle >= t.cfg.DormantTTL:
-			s.done = true
-			delete(t.sessions, s.src)
+			t.drop(s)
 		}
 	}
 	if t.now.Sub(t.lastGC) >= 5*time.Second {
@@ -826,8 +952,13 @@ func (t *Tracker) finalize(s *Session) {
 	}
 	s.alertSent = true
 	r := t.build(s, true)
-	s.done = true
-	delete(t.sessions, s.src)
+	t.drop(s)
+	// Decoy matching needs only the source, start and probe order; flows
+	// still pointing at the rest see the session is done.
+	s.targets, s.distinct, s.probeTimes = nil, nil, nil
+	if len(t.recent) >= maxRecent {
+		t.recent = append(t.recent[:0], t.recent[len(t.recent)-maxRecent+1:]...)
+	}
 	t.recent = append(t.recent, s)
 	if t.emit != nil {
 		t.emit(r)
