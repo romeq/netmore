@@ -129,7 +129,7 @@ state_get() { sed -n "s/^$1=//p" "$state" 2>/dev/null | tail -n 1; }
 has_target() { grep -q "^$1:" Makefile; }
 
 # One upgrade at a time.
-mkdir -p "$statedir"
+[ -d "$statedir" ] || install -d -m 0750 "$statedir"
 if command -v flock >/dev/null; then
 	exec 9>"$statedir/upgrade.lock"
 	flock -n 9 || die "another upgrade is running"
@@ -320,10 +320,15 @@ if [ "$(f2b_sums)" != "$f2b_before" ] && command -v fail2ban-client >/dev/null &
 	fi
 fi
 
+# systemd's restart counter: a version that crashes after starting may be
+# running again (Restart=on-failure) by the time it is checked.
+restarts() { systemctl show -p NRestarts --value netmore 2>/dev/null || true; }
 if [ -n "$active" ]; then
 	systemctl restart netmore || rollback "netmore $(short "$target") did not start"
+	n=$(restarts)
 	sleep "$settle"
-	systemctl is-active --quiet netmore || rollback "netmore $(short "$target") stopped after starting"
+	systemctl is-active --quiet netmore && [ "$(restarts)" = "$n" ] ||
+		rollback "netmore $(short "$target") stopped after starting"
 elif systemd; then
 	say "netmore.service is not running, so it was not started"
 else

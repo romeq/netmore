@@ -43,6 +43,7 @@ check-config)
 	esac ;;
 doctor) echo "no problems found" ;;
 start) [ "$mode" != no-start ] ;;
+crashes) [ "$mode" = crash-loop ] ;;
 esac
 EOF
 cat >Makefile <<'EOF'
@@ -68,6 +69,10 @@ echo "\$*" >>"$t/systemctl.log"
 case \$1 in
 is-active) [ -e "$t/active" ] ;;
 restart) if "$root/bin/netmore" start; then touch "$t/active"; else rm -f "$t/active"; exit 1; fi ;;
+show) # NRestarts; a crashing version is restarted again before each look
+	n=\$(cat "$t/nrestarts" 2>/dev/null || echo 0)
+	echo "\$n"
+	if "$root/bin/netmore" crashes; then echo \$((n + 1)) >"$t/nrestarts"; fi ;;
 esac
 EOF
 printf '#!/bin/sh\n' >"$t/stub/journalctl"
@@ -168,6 +173,13 @@ check "no-start: installed commit is the previous one" installed_is "$C"
 check "no-start: checkout goes back" head_is "$C"
 check "no-start: failure recorded" failed_is "$E"
 check "no-start: previous version running again" [ -e "$t/active" ]
+
+L=$(c crash-loop crash-loop)
+up
+check "service that keeps crashing fails the upgrade" [ "$rc" = 1 ]
+check "crash-loop: reported" out_has "stopped after starting"
+check "crash-loop: previous version reinstalled" installed_is "$C"
+check "crash-loop: failure recorded" failed_is "$L"
 
 rm "$t/active"
 F=$(c ok four)
