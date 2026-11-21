@@ -81,3 +81,21 @@ func TestCommandPlaceholders(t *testing.T) {
 		t.Error("empty command accepted")
 	}
 }
+
+// A ban script that leaves a child running must not hold the engine past its
+// timeout, and still counts as a ban when it exited 0.
+func TestCommandDoesNotWaitForLeftoverChildren(t *testing.T) {
+	c, err := NewCommand([]string{"sh", "-c", "sleep 10 & echo banned {ip}"}, 500*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	err = c.Ban(context.Background(), Request{IP: netip.MustParseAddr("198.51.100.7")})
+	if d := time.Since(start); err != nil || d > 3*time.Second {
+		t.Fatalf("err=%v after %v", err, d)
+	}
+	c, _ = NewCommand([]string{"sh", "-c", "sleep 10"}, 200*time.Millisecond)
+	if err := c.Ban(context.Background(), Request{IP: netip.MustParseAddr("198.51.100.7")}); err == nil {
+		t.Error("a command killed at its timeout counted as a ban")
+	}
+}

@@ -230,6 +230,11 @@ func (e *Engine) ban(ctx context.Context, ev *event.Event, ip netip.Addr, h *his
 		ev.Actions = append(ev.Actions, "not banned: trusted or local address")
 		return
 	}
+	// Probes can be spoofed from these; a ban on 0.0.0.0 would block DHCP.
+	if ip.IsUnspecified() || ip.IsMulticast() || ip == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
+		ev.Actions = append(ev.Actions, "not banned: not a host address")
+		return
+	}
 	if !h.bannedAt.IsZero() && time.Since(h.bannedAt) < time.Hour {
 		ev.Actions = append(ev.Actions, "already banned "+h.bannedAt.Format("15:04:05"))
 		return
