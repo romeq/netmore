@@ -1,4 +1,7 @@
-VERSION ?= $(shell git describe --tags --always 2>/dev/null || echo dev)
+# sudo make install in a checkout someone else owns: git's ownership check
+# would hide the version from root, and NetMore does not use Go's own VCS
+# stamping (-buildvcs=false), which fails there.
+VERSION ?= $(shell git -c safe.directory='$(CURDIR)' describe --tags --always 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 GO_IMAGE ?= golang:1.27-alpine
 IMAGE    ?= netmore
@@ -48,7 +51,7 @@ JAIL = $(FAIL2BAN)/jail.d/netmore.conf $(FAIL2BAN)/jail.d/netmore.local
 .PHONY: build test install install-docs install-unprivileged install-fail2ban upgrade uninstall uninstall-fail2ban dist docker clean
 
 build:
-	go build -trimpath -ldflags '$(LDFLAGS)' -o netmore ./cmd/netmore
+	go build -buildvcs=false -trimpath -ldflags '$(LDFLAGS)' -o netmore ./cmd/netmore
 
 test:
 	go test ./...
@@ -149,7 +152,7 @@ dist:
 	mkdir -p dist
 	for arch in amd64 arm64; do \
 		docker run --rm --platform linux/$$arch -v "$(CURDIR)":/src -w /src $(GO_IMAGE) sh -c \
-			"apk add --no-cache gcc musl-dev libpcap-dev >/dev/null && go build -trimpath -ldflags '$(LDFLAGS)' -o dist/netmore-linux-$$arch ./cmd/netmore"; \
+			"apk add --no-cache gcc musl-dev libpcap-dev >/dev/null && go build -buildvcs=false -trimpath -ldflags '$(LDFLAGS)' -o dist/netmore-linux-$$arch ./cmd/netmore"; \
 	done
 
 docker:

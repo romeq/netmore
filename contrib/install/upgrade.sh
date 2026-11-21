@@ -103,9 +103,10 @@ systemd() {
 # git runs as the checkout's owner, so root never leaves files in someone's
 # .git and fetches use the owner's SSH keys. The read-only git commands make
 # runs as root (describe, the install's history lookups) may use the
-# checkout without git's ownership check.
+# checkout without git's ownership check, and write nothing (no index
+# refresh by git status).
 owner=$(stat -c %U . 2>/dev/null || stat -f %Su .)
-export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$checkout"
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$checkout" GIT_OPTIONAL_LOCKS=0
 g() {
 	if [ "$(id -u)" -eq 0 ] && [ "$owner" != root ] && command -v runuser >/dev/null; then
 		home=$(getent passwd "$owner" | cut -d: -f6)
