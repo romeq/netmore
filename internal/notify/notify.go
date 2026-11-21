@@ -2,6 +2,7 @@ package notify
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -85,7 +86,29 @@ func (r Route) accepts(e *event.Event) bool {
 	return len(r.Kinds) == 0 || r.Kinds[e.Kind]
 }
 
-var httpClient = &http.Client{Timeout: 15 * time.Second}
+var httpClient = &http.Client{Timeout: 15 * time.Second, CheckRedirect: sameOrigin}
+
+// sameOrigin follows a redirect only to the same host, or from http to https
+// on it. To another host, net/http would forward every header but
+// Authorization and Cookie (X-Gotify-Key, Access-Token, configured webhook
+// headers), resend the body on 307/308 (Pushover's token, PagerDuty's
+// routing key), and send the previous URL as Referer, which holds the
+// Telegram bot token, the Slack or Discord webhook secret, or the ntfy topic.
+func sameOrigin(req *http.Request, via []*http.Request) error {
+	from, to := via[0].URL, req.URL
+	upgrade := from.Scheme == "http" && to.Scheme == "https" && from.Hostname() == to.Hostname() &&
+		(from.Port() == "" || from.Port() == "80") && (to.Port() == "" || to.Port() == "443")
+	switch {
+	case len(via) >= 5:
+		return errors.New("too many redirects")
+	case from.Scheme == "https" && to.Scheme != "https":
+		return errors.New("redirect from https to " + to.Scheme + " refused")
+	case to.Host != from.Host && !upgrade:
+		return errors.New("redirect to another host refused: " + to.Hostname())
+	}
+	req.Header.Del("Referer")
+	return nil
+}
 
 // builder validates a target's settings and creates its notifier.
 type builder func(c TargetConfig, name string) (Notifier, error)

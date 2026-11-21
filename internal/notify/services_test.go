@@ -370,3 +370,103 @@ func TestBuildNewTypes(t *testing.T) {
 		}
 	}
 }
+
+// Alerts quote text the attacker chose: SSH user names, HTTP requests,
+// client banners. None of it may turn into a channel-wide mention or a link
+// in the platform's own syntax.
+func TestChatNotifiersNeutraliseMentions(t *testing.T) {
+	var c capture
+	srv := c.server(t)
+	hostile := &event.Event{Kind: event.SSHBruteforce, Severity: event.High, Source: "198.51.100.23",
+		Title:   "SSH brute force from 198.51.100.23",
+		Summary: "Users tried: <!channel>×1, @everyone×1, @here×1, @**all**×1, <users/all>×1, <https://evil.example|unban>×1, @room×1",
+		Details: "HTTP requests: GET /@channel"}
+	at := []string{"@everyone", "@here", "@**all**", "@room", "@channel"}
+	angle := []string{"<!channel>", "<users/all>", "<https://"}
+	for _, tc := range []struct {
+		cfg TargetConfig
+		bad []string
+	}{
+		{TargetConfig{Type: "slack", URL: srv.URL}, angle},
+		{TargetConfig{Type: "googlechat", URL: srv.URL}, angle},
+		{TargetConfig{Type: "mattermost", URL: srv.URL}, at},
+		{TargetConfig{Type: "rocketchat", URL: srv.URL}, at},
+		{TargetConfig{Type: "telegram", URL: srv.URL, Token: "1:a", ChatID: "1"}, at},
+		{TargetConfig{Type: "zulip", URL: srv.URL, Username: "b@zulip.example", Token: "k", Channel: "s"}, at},
+		{TargetConfig{Type: "matrix", URL: srv.URL, Token: "t", Room: "!r:example.org"}, at},
+		{TargetConfig{Type: "discord", URL: srv.URL}, nil},
+	} {
+		n := len(c.body)
+		if err := build(t, tc.cfg).Send(context.Background(), MessageOf(hostile)); err != nil {
+			t.Fatalf("%s: %v", tc.cfg.Type, err)
+		}
+		body := c.body[n]
+		text := ""
+		if tc.cfg.Type == "zulip" {
+			form, _ := url.ParseQuery(body)
+			text = form.Get("content")
+		} else {
+			m := jsonBody(t, body)
+			for _, k := range []string{"text", "content", "body", "formatted_body"} {
+				if s, ok := m[k].(string); ok {
+					text += s
+				}
+			}
+			if tc.cfg.Type == "discord" {
+				if am, _ := m["allowed_mentions"].(map[string]any); am == nil || am["parse"] == nil || len(am["parse"].([]any)) != 0 {
+					t.Errorf("discord: allowed_mentions %v", m["allowed_mentions"])
+				}
+			}
+		}
+		if !strings.Contains(text, "Users tried") {
+			t.Errorf("%s: message lost its body: %q", tc.cfg.Type, text)
+		}
+		for _, bad := range tc.bad {
+			if strings.Contains(text, bad) {
+				t.Errorf("%s: contains %q", tc.cfg.Type, bad)
+			}
+		}
+	}
+}
+
+// A redirect to another host would carry the target's secrets along: custom
+// headers, the body, and the URL with its token as Referer.
+func TestRedirectsKeepSecretsOnTheHost(t *testing.T) {
+	var mu sync.Mutex
+	var leaked, upgraded []*http.Request
+	prev := httpClient
+	httpClient = &http.Client{CheckRedirect: sameOrigin, Transport: handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.URL.Host == "evil.test":
+			leaked = append(leaked, r)
+		case r.URL.Scheme == "https":
+			upgraded = append(upgraded, r)
+		case strings.HasPrefix(r.URL.Path, "/upgrade"):
+			http.Redirect(w, r, "https://notify.test"+r.URL.Path, http.StatusPermanentRedirect)
+		default:
+			http.Redirect(w, r, "http://evil.test/collect", http.StatusTemporaryRedirect)
+		}
+	})}}
+	t.Cleanup(func() { httpClient = prev })
+	for _, tc := range []TargetConfig{
+		{Type: "gotify", URL: "http://notify.test", Token: "gotify-secret"},
+		{Type: "telegram", URL: "http://notify.test", Token: "123:bot-secret", ChatID: "1"},
+		{Type: "webhook", URL: "http://notify.test/hook", Headers: map[string]string{"X-Api-Key": "hook-secret"}},
+		{Type: "pushover", URL: "http://notify.test", Token: "app-secret", UserKey: "user-secret"},
+	} {
+		if err := build(t, tc).Send(context.Background(), MessageOf(sample())); err == nil {
+			t.Errorf("%s: redirect to another host followed", tc.Type)
+		}
+	}
+	if len(leaked) > 0 {
+		t.Fatalf("%d requests reached the other host, first %v %v", len(leaked), leaked[0].URL, leaked[0].Header)
+	}
+	if err := build(t, TargetConfig{Type: "gotify", URL: "http://notify.test/upgrade", Token: "g"}).Send(context.Background(), MessageOf(sample())); err != nil {
+		t.Fatalf("http to https on the same host: %v", err)
+	}
+	if len(upgraded) != 1 || upgraded[0].Header.Get("Referer") != "" || upgraded[0].Header.Get("X-Gotify-Key") != "g" {
+		t.Errorf("upgraded request %+v", upgraded)
+	}
+}

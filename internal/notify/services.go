@@ -112,6 +112,11 @@ func orDefault(v, def string) string {
 	return v
 }
 
+// noMentions puts a word joiner after every @, so text the scanning or
+// brute-forcing client chose ("@all", "@**everyone**", "@room") cannot
+// notify a whole channel. It stays readable and copyable.
+func noMentions(s string) string { return strings.ReplaceAll(s, "@", "@\u2060") }
+
 func ascii(s string) string {
 	var b strings.Builder
 	for _, r := range s {
@@ -235,9 +240,13 @@ type Slack struct {
 func (s *Slack) Name() string { return s.name }
 
 func (s *Slack) Send(ctx context.Context, m Message) error {
-	text := compose("*"+m.Title+"*\n"+m.Body, m.Details, 3800, "```")
+	text := compose("*"+slackEscape(m.Title)+"*\n"+slackEscape(m.Body), slackEscape(m.Details), 3800, "```")
 	return postJSON(ctx, s.client, s.URL, map[string]string{"text": text}, nil)
 }
+
+// slackEscape keeps text such as a user name of "<!channel>" or
+// "<https://…|unban>" from becoming a mention or a link, as Slack documents.
+var slackEscape = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace
 
 func buildSlack(c TargetConfig, name string) (Notifier, error) {
 	if c.URL == "" {
@@ -255,7 +264,9 @@ func (d *Discord) Name() string { return d.name }
 
 func (d *Discord) Send(ctx context.Context, m Message) error {
 	text := compose("**"+m.Title+"**\n"+m.Body, m.Details, 1990, "```")
-	return postJSON(ctx, d.client, d.URL, map[string]string{"content": text}, nil)
+	// Messages carry text the scanned or brute-forcing client chose (user
+	// names, requests); "@everyone" in it must not ping the server.
+	return postJSON(ctx, d.client, d.URL, map[string]any{"content": text, "allowed_mentions": map[string][]string{"parse": {}}}, nil)
 }
 
 func buildDiscord(c TargetConfig, name string) (Notifier, error) {
@@ -273,12 +284,12 @@ type Telegram struct {
 func (t *Telegram) Name() string { return t.name }
 
 func (t *Telegram) Send(ctx context.Context, m Message) error {
-	head := "<b>" + html.EscapeString(m.Title) + "</b>\n" + html.EscapeString(m.Body)
+	head := "<b>" + html.EscapeString(noMentions(m.Title)) + "</b>\n" + html.EscapeString(noMentions(m.Body))
 	text := head
 	if m.Details != "" {
 		room := 4000 - len(head) - len("\n\n<pre></pre>")
 		if room > 200 {
-			text += "\n\n<pre>" + html.EscapeString(Truncate(m.Details, room*3/4)) + "</pre>"
+			text += "\n\n<pre>" + html.EscapeString(Truncate(noMentions(m.Details), room*3/4)) + "</pre>"
 		}
 	}
 	return postJSON(ctx, t.client, endpoint(t.API, "/bot"+t.Token+"/sendMessage"), map[string]any{
