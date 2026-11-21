@@ -3,6 +3,10 @@
 # stamping (-buildvcs=false), which fails there.
 VERSION ?= $(shell git -c safe.directory='$(CURDIR)' describe --tags --always 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
+# Position-independent, so ASLR also moves NetMore's own code: it runs as root
+# and links libpcap, C that handles every packet. Go defaults to non-PIE on
+# Linux.
+BUILDFLAGS := -buildvcs=false -trimpath -buildmode=pie
 GO_IMAGE ?= golang:1.27-alpine
 IMAGE    ?= netmore
 
@@ -51,7 +55,7 @@ JAIL = $(FAIL2BAN)/jail.d/netmore.conf $(FAIL2BAN)/jail.d/netmore.local
 .PHONY: build test install install-docs install-unprivileged install-fail2ban upgrade uninstall uninstall-fail2ban dist docker clean
 
 build:
-	go build -buildvcs=false -trimpath -ldflags '$(LDFLAGS)' -o netmore ./cmd/netmore
+	go build $(BUILDFLAGS) -ldflags '$(LDFLAGS)' -o netmore ./cmd/netmore
 
 test:
 	go test ./...
@@ -152,7 +156,7 @@ dist:
 	mkdir -p dist
 	for arch in amd64 arm64; do \
 		docker run --rm --platform linux/$$arch -v "$(CURDIR)":/src -w /src $(GO_IMAGE) sh -c \
-			"apk add --no-cache gcc musl-dev libpcap-dev >/dev/null && go build -buildvcs=false -trimpath -ldflags '$(LDFLAGS)' -o dist/netmore-linux-$$arch ./cmd/netmore"; \
+			"apk add --no-cache gcc musl-dev libpcap-dev >/dev/null && go build $(BUILDFLAGS) -ldflags '$(LDFLAGS)' -o dist/netmore-linux-$$arch ./cmd/netmore"; \
 	done
 
 docker:
