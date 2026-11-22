@@ -327,8 +327,9 @@ if [ -n "$active" ]; then
 	systemctl restart netmore || rollback "netmore $(short "$target") did not start"
 	n=$(restarts)
 	sleep "$settle"
-	systemctl is-active --quiet netmore && [ "$(restarts)" = "$n" ] ||
+	if ! systemctl is-active --quiet netmore || [ "$(restarts)" != "$n" ]; then
 		rollback "netmore $(short "$target") stopped after starting"
+	fi
 elif systemd; then
 	say "netmore.service is not running, so it was not started"
 else

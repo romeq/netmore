@@ -1,5 +1,5 @@
 #!/bin/sh
-# shellcheck disable=SC2329 # the helpers run through check "$@"
+# shellcheck disable=SC2317,SC2329 # the helpers run through check "$@"
 # End-to-end test of make install, make upgrade, netmore-upgrade and the
 # upgrade timer on a host running systemd, as CI runs it on GitHub's Ubuntu
 # runner:
@@ -19,7 +19,9 @@ die() {
 [ "$(id -u)" -eq 0 ] || die "run it as root"
 [ -d /run/systemd/system ] || die "needs a host running systemd"
 user=${SUDO_USER:-}
-[ -n "$user" ] && [ "$user" != root ] || die "run it with sudo, as a normal user"
+if [ -z "$user" ] || [ "$user" = root ]; then
+	die "run it with sudo, as a normal user"
+fi
 src=$(cd "$(dirname "$0")/../.." && pwd)
 srv=/srv/netmore
 [ ! -e "$srv" ] || die "$srv exists"

@@ -1,5 +1,5 @@
 #!/bin/sh
-# shellcheck disable=SC2329 # the helpers run through check "$@"
+# shellcheck disable=SC2317,SC2329 # the helpers run through check "$@"
 # Tests for upgrade.sh, against a fake checkout whose Makefile builds a fake
 # netmore and a stub systemctl. Run by `make test`.
 set -eu
