@@ -642,7 +642,7 @@ func command(r *Report, timingFlag string, tcp, udp map[uint16]bool) string {
 	case len(tl) > 0:
 		ts, tdef := portSpec(tl)
 		us, udef := portSpec(ul)
-		if !(tdef && udef) {
+		if !tdef || !udef {
 			if ts == "" {
 				ts = "<top-1000>"
 			}

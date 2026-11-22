@@ -345,7 +345,7 @@ func cmdRun(args []string) error {
 					heartbeat.Store(now.UnixNano())
 				case <-refresh.C:
 					locals.refresh()
-					sd.Status(fmt.Sprintf("%s: %d packets, %d sessions, %d dropped", status,
+					_ = sd.Status(fmt.Sprintf("%s: %d packets, %d sessions, %d dropped", status,
 						counters.Packets.Load(), tr.Sessions(), counters.Dropped.Load()))
 				case <-statusLog.C:
 					var kdrop int
@@ -388,7 +388,7 @@ func cmdRun(args []string) error {
 	go runDoctor(ctx, cfg, log, eng.Notice)
 	<-ctx.Done()
 	log.Info("shutting down")
-	sd.Stopping()
+	_ = sd.Stopping()
 	workers.Wait()
 	stopEngine()
 	<-engDone

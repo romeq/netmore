@@ -873,7 +873,7 @@ parsers of packets, pcap files, banners, sshd lines and `fail2ban-client -d` out
 fuzz targets; `go test` replays their seeds and any failing input saved under
 `testdata/fuzz`, and `go test ./internal/sshmon -run '^$' -fuzz FuzzUserName -fuzztime 1m`
 fuzzes one. CI (`.github/workflows/ci.yml`, on pushes to `main` and on pull requests) also
-runs gofmt, `go vet`, `go test -race`, shellcheck, govulncheck, each fuzz target for 30 s,
+runs gofmt, `go vet`, golangci-lint, `go test -race`, shellcheck, govulncheck, each fuzz target for 30 s,
 the Docker build, and `contrib/install/e2e-upgrade.sh`: a real install on the runner's systemd that is upgraded,
 rolled back, reverted to a commit older than `make upgrade`, upgraded again by the timer's
 service and uninstalled.

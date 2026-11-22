@@ -290,7 +290,9 @@ func TestRestartsStoreOnceAndKeepOldWatches(t *testing.T) {
 		r.stop()
 	}
 	all := []*event.Event{}
-	event.ReadAll(path, time.Time{}, func(ev *event.Event) { all = append(all, ev) })
+	if err := event.ReadAll(path, time.Time{}, func(ev *event.Event) { all = append(all, ev) }); err != nil {
+		t.Fatal(err)
+	}
 	oracle := 0
 	for _, ev := range ofKind(all, event.SSHFailures) {
 		for _, e := range ev.Followup.Entries {

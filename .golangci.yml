@@ -1,0 +1,11 @@
+version: "2"
+
+linters:
+  exclusions:
+    presets:
+      - std-error-handling
+  settings:
+    errcheck:
+      exclude-functions:
+        # Every flag set uses flag.ExitOnError, so Parse never returns an error.
+        - (*flag.FlagSet).Parse

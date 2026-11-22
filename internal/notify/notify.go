@@ -198,7 +198,6 @@ type Dispatcher struct {
 	queue    chan *event.Event
 	mu       sync.Mutex
 	last     map[string]time.Time
-	wg       sync.WaitGroup
 }
 
 func NewDispatcher(routes []Route, cooldown time.Duration, log *slog.Logger) *Dispatcher {

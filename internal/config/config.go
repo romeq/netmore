@@ -125,9 +125,10 @@ type Notify struct {
 
 type Fail2ban struct {
 	jail.Config `yaml:",inline"`
-	// Deprecated: use ban.min_severity and ban.on; read when those are unset.
-	MinSeverity string   `yaml:"min_severity"`
-	On          []string `yaml:"on"`
+	// Deprecated: use ban.min_severity; read when it is unset.
+	MinSeverity string `yaml:"min_severity"`
+	// Deprecated: use ban.on; read when it is unset.
+	On []string `yaml:"on"`
 }
 
 // BanEnabled reports whether any ban backend is configured.
@@ -237,7 +238,7 @@ func (c *Config) resolveBan() {
 		c.Ban.On = []string{string(event.ScanAlert), string(event.ScanReport), string(event.SSHBruteforce)}
 	}
 	if c.Ban.Recheck <= 0 {
-		c.Ban.Recheck = c.Fail2ban.Recheck
+		c.Ban.Recheck = c.Fail2ban.Recheck //nolint:staticcheck // still read for configs written before ban.recheck
 	}
 	if c.Ban.Recheck <= 0 {
 		c.Ban.Recheck = 10 * time.Minute

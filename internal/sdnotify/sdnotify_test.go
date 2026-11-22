@@ -32,7 +32,9 @@ func listen(t *testing.T) (string, *net.UnixConn) {
 
 func recv(t *testing.T, c *net.UnixConn) string {
 	t.Helper()
-	c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if err := c.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
 	buf := make([]byte, 4096)
 	n, err := c.Read(buf)
 	if err != nil {
@@ -147,9 +149,13 @@ func TestWatchdogPingsOnlyWhileAlive(t *testing.T) {
 	}
 	alive.Store(false)
 	// Drain a ping that may have been in flight when alive flipped.
-	c.SetReadDeadline(time.Now().Add(30 * time.Millisecond))
-	c.Read(make([]byte, 64))
-	c.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
+	if err := c.SetReadDeadline(time.Now().Add(30 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = c.Read(make([]byte, 64))
+	if err := c.SetReadDeadline(time.Now().Add(150 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
 	if n, err := c.Read(make([]byte, 64)); err == nil {
 		t.Fatalf("watchdog pinged (%d bytes) while the service reported itself stuck", n)
 	}

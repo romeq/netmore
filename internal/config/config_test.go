@@ -59,7 +59,9 @@ func TestLegacyFail2banTriggers(t *testing.T) {
 	load := func(y string) *Config {
 		t.Helper()
 		path := filepath.Join(t.TempDir(), "netmore.yaml")
-		os.WriteFile(path, []byte(y), 0o600)
+		if err := os.WriteFile(path, []byte(y), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		c, err := Load(path, true)
 		if err != nil {
 			t.Fatal(err)
@@ -86,7 +88,9 @@ func TestLegacyFail2banTriggers(t *testing.T) {
 		t.Errorf("command backend: %+v", c.Ban)
 	}
 	path := filepath.Join(t.TempDir(), "bad.yaml")
-	os.WriteFile(path, []byte("ban:\n  on: [scan_reprot]\nfail2ban:\n  mode: clinet\n"), 0o600)
+	if err := os.WriteFile(path, []byte("ban:\n  on: [scan_reprot]\nfail2ban:\n  mode: clinet\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := Load(path, true); err == nil {
 		t.Error("typos accepted")
 	}

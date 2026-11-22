@@ -210,8 +210,10 @@ func TestVerdictBypassesCooldown(t *testing.T) {
 	done := make(chan struct{})
 	go func() { d.Run(ctx); close(done) }()
 	verdict := &event.Event{Kind: event.ScanVerdict, Severity: event.Medium, Source: "198.51.100.23", Title: "Verdict"}
-	if !d.Submit(verdict) || !d.Submit(verdict) {
-		t.Error("scan_verdict was suppressed by the cooldown")
+	for i := range 2 {
+		if !d.Submit(verdict) {
+			t.Errorf("scan_verdict %d was suppressed by the cooldown", i+1)
+		}
 	}
 	ret := &event.Event{Kind: event.ScanReturn, Severity: event.High, Source: "198.51.100.23", Title: "Scanner came back"}
 	if !d.Submit(ret) {

@@ -71,7 +71,6 @@ func cmdStats(args []string) error {
 	techniques := counter{}
 	tools := counter{}
 	openPorts := counter{}
-	users := counter{}
 	countries := counter{}
 	var logins []*event.Event
 	// Events that make up scanners' timelines, for SCANNERS and SSH USERS
@@ -155,7 +154,7 @@ func cmdStats(args []string) error {
 			fmt.Fprintf(w, "%s\t%d\n", termSafe(k), c[k])
 		}
 	}
-	users = usersTried(timeline)
+	users := usersTried(timeline)
 	section("SCAN TECHNIQUES", techniques)
 	section("SCANNER TOOLS", tools)
 	if sc := scannerCounts(timeline, scanGap(fs, *cfgPath)); len(sc) > 0 {

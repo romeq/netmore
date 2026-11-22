@@ -19,7 +19,9 @@ func TestDoctorNotifyOnChange(t *testing.T) {
 	if got := s.due([]doctor.Finding{jail, net}, now); len(got) != 1 || got[0].ID != jail.ID {
 		t.Fatalf("first run: %v (flaky findings wait for a second run)", got)
 	}
-	s.save()
+	if err := s.save(); err != nil {
+		t.Fatal(err)
+	}
 	s = loadDoctorState(path) // a restart keeps what was sent
 	got := s.due([]doctor.Finding{jail, net}, now.Add(time.Hour))
 	if len(got) != 1 || got[0].ID != net.ID {

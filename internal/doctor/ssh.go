@@ -103,7 +103,7 @@ func (d *doctor) newestFileSSH(path string) (time.Time, bool) {
 	}
 	defer f.Close()
 	if st, err := f.Stat(); err == nil && st.Size() > 256<<10 {
-		f.Seek(-256<<10, io.SeekEnd)
+		_, _ = f.Seek(-256<<10, io.SeekEnd)
 	}
 	var newest time.Time
 	sc := bufio.NewScanner(f)

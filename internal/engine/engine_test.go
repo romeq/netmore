@@ -78,7 +78,9 @@ func TestBanActions(t *testing.T) {
 	<-done
 	store.Close()
 	var got []*event.Event
-	event.ReadAll(path, time.Time{}, func(ev *event.Event) { got = append(got, ev) })
+	if err := event.ReadAll(path, time.Time{}, func(ev *event.Event) { got = append(got, ev) }); err != nil {
+		t.Fatal(err)
+	}
 	if len(got) != 2 || got[0].Kind != event.Ban || got[1].Kind != event.ScanReport {
 		t.Fatalf("events %+v", got)
 	}
