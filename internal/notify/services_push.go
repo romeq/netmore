@@ -32,9 +32,12 @@ func (p *Pushover) Send(ctx context.Context, m Message) error {
 	form := url.Values{}
 	form.Set("token", p.Token)
 	form.Set("user", p.User)
-	form.Set("title", clip(m.Title, 250))
+	title, text := headline(m)
+	if title != "" {
+		form.Set("title", clip(title, 250))
+	}
 	// Pushover allows 1024 characters; a byte limit is never more than that.
-	form.Set("message", compose(m.Body, m.Details, 1024, ""))
+	form.Set("message", compose(text, m.Details, 1024, ""))
 	form.Set("priority", pushoverPriority(m.Severity))
 	if m.Details != "" {
 		form.Set("monospace", "1")

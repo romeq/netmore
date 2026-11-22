@@ -258,8 +258,15 @@ func TestIncidentToolsGroupScanAlertAndReport(t *testing.T) {
 	}
 	pl := p1["payload"].(map[string]any)
 	cd := pl["custom_details"].(map[string]any)
-	if pl["severity"] != "error" || pl["source"] != "web1" || pl["timestamp"] != "2023-11-14T22:13:20Z" || cd["source_address"] != "198.51.100.23" || !strings.HasPrefix(cd["reconstruction"].(string), "Nmap scan report") {
+	if pl["severity"] != "error" || pl["source"] != "web1" || pl["timestamp"] != "2023-11-14T22:13:20Z" || cd["source_address"] != "198.51.100.23" {
 		t.Errorf("pagerduty payload %v", pl)
+	}
+	if _, ok := cd["reconstruction"]; ok {
+		t.Errorf("scan alert carries a reconstruction: %v", cd)
+	}
+	rcd := jsonBody(t, c.body[1])["payload"].(map[string]any)["custom_details"].(map[string]any)
+	if r, _ := rcd["reconstruction"].(string); !strings.HasPrefix(r, "Nmap scan report") {
+		t.Errorf("scan report reconstruction %v", rcd)
 	}
 
 	o1, o2 := jsonBody(t, c.body[2]), jsonBody(t, c.body[3])

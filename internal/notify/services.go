@@ -170,11 +170,14 @@ func (n *Ntfy) Send(ctx context.Context, m Message) error {
 	if n.Markdown {
 		fence = "```"
 	}
-	body := compose(m.Body, m.Details, 4000, fence)
+	title, text := headline(m)
+	body := compose(text, m.Details, 4000, fence)
 	h := map[string]string{
-		"Title":    ascii(m.Title),
 		"Priority": ntfyPriority(m.Severity),
 		"Tags":     ntfyTags(m),
+	}
+	if title != "" {
+		h["Title"] = ascii(title)
 	}
 	if n.Markdown {
 		h["Markdown"] = "yes"
@@ -320,10 +323,13 @@ func (g *Gotify) Send(ctx context.Context, m Message) error {
 	if g.Markdown {
 		fence = "```"
 	}
+	title, text := headline(m)
 	payload := map[string]any{
-		"title":    m.Title,
-		"message":  compose(m.Body, m.Details, 60000, fence),
+		"message":  compose(text, m.Details, 60000, fence),
 		"priority": int(m.Severity) * 2,
+	}
+	if title != "" {
+		payload["title"] = title
 	}
 	if g.Markdown {
 		payload["extras"] = map[string]any{"client::display": map[string]string{"contentType": "text/markdown"}}

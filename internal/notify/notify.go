@@ -312,10 +312,21 @@ func MessageOf(e *event.Event) Message {
 	if len(e.Actions) > 0 {
 		body += "\nActions: " + strings.Join(e.Actions, "; ")
 	}
+	details := e.Details
+	if e.Kind == event.ScanAlert {
+		source := "Source: " + e.Source
+		if e.Origin != nil {
+			source = "Source: " + e.Origin.String()
+		}
+		body, details = source, ""
+		if len(e.Actions) > 0 {
+			body += "\nActions: " + strings.Join(e.Actions, "; ")
+		}
+	}
 	return Message{
 		Title:    fmt.Sprintf("[%s] %s", strings.ToUpper(e.Severity.String()), e.Title),
 		Body:     body,
-		Details:  e.Details,
+		Details:  details,
 		Severity: e.Severity,
 		Kind:     e.Kind,
 		Event:    e,
