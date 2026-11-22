@@ -29,9 +29,14 @@ func parsePyList(s string) ([]any, error) {
 }
 
 type pyParser struct {
-	s string
-	i int
+	s     string
+	i     int
+	depth int
 }
+
+// maxDepth bounds list nesting: recursion on a line of "[[[[…" would
+// otherwise exhaust the stack, which Go cannot recover from.
+const maxDepth = 32
 
 func (p *pyParser) space() {
 	for p.i < len(p.s) && strings.IndexByte(" \t\r\n", p.s[p.i]) >= 0 {
@@ -61,6 +66,10 @@ func (p *pyParser) value() (any, error) {
 }
 
 func (p *pyParser) list() ([]any, error) {
+	if p.depth++; p.depth > maxDepth {
+		return nil, errors.New("lists nested too deeply")
+	}
+	defer func() { p.depth-- }()
 	p.i++ // [
 	out := []any{}
 	for {

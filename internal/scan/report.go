@@ -685,6 +685,9 @@ func notes(s *Session, r *Report) []string {
 	if r.Path.Hops == 0 && r.Path.ObservedTTL > 0 && s.mac != "" {
 		out = append(out, "scanner is on the local network segment (MAC "+s.mac+")")
 	}
+	if s.capped {
+		out = append(out, "more targets and ports than NetMore keeps per source; probes beyond that were counted but are not listed")
+	}
 	return out
 }
 
@@ -693,8 +696,11 @@ func (t *Tracker) decoys(s *Session) []netip.Addr {
 		return nil
 	}
 	var out []netip.Addr
+	// Spoofed sources can all share one probe order; the search and the list
+	// are bounded so that a flood of them costs neither quadratic time nor a
+	// report naming every other source.
 	check := func(o *Session) {
-		if o == s || len(o.order) < 10 || absDur(o.first.Sub(s.first)) > 10*time.Second {
+		if o == s || len(out) >= maxDecoys || len(o.order) < 10 || absDur(o.first.Sub(s.first)) > 10*time.Second {
 			return
 		}
 		n := min(len(o.order), len(s.order))
@@ -708,7 +714,11 @@ func (t *Tracker) decoys(s *Session) []netip.Addr {
 			out = append(out, o.src)
 		}
 	}
+	n := 0
 	for _, o := range t.sessions {
+		if n++; n > maxDecoyChecks {
+			break
+		}
 		check(o)
 	}
 	for _, o := range t.recent {

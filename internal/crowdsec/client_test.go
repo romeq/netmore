@@ -173,3 +173,22 @@ func TestShareAndWhitelists(t *testing.T) {
 		t.Errorf("share: origin %v", o)
 	}
 }
+
+// The LAPI never redirects; a redirect must not carry the machine's
+// password or token elsewhere.
+func TestLoginDoesNotFollowRedirects(t *testing.T) {
+	var reached atomic.Bool
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached.Store(true) }))
+	defer other.Close()
+	lapi := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer lapi.Close()
+	c, err := New(Config{URL: lapi.URL, Login: "netmore", Password: "secret", Whitelists: "-"}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Login(context.Background()); err == nil || reached.Load() {
+		t.Fatalf("login err=%v, other host reached=%v", err, reached.Load())
+	}
+}

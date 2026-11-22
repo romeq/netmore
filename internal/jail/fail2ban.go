@@ -114,7 +114,9 @@ func New(cfg Config) (*Jail, error) {
 		return nil, fmt.Errorf("fail2ban mode %q: want client, log or both", cfg.Mode)
 	}
 	j := &Jail{cfg: cfg, pid: os.Getpid(), run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
-		return exec.CommandContext(ctx, name, args...).CombinedOutput()
+		cmd := exec.CommandContext(ctx, name, args...)
+		cmd.WaitDelay = time.Second // see ban.Command
+		return cmd.CombinedOutput()
 	}}
 	if cfg.Mode != "client" {
 		if err := os.MkdirAll(filepath.Dir(cfg.LogPath), 0o750); err != nil {

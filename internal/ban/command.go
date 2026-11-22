@@ -59,7 +59,15 @@ func (c *Command) Ban(ctx context.Context, r Request) error {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	args := c.Args(r)
-	out, err := exec.CommandContext(ctx, args[0], args[1:]...).CombinedOutput()
+	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	// A child the command leaves running (a script's `… &`) keeps the output
+	// pipe open, and without a bound Wait blocks on it past the timeout,
+	// with the engine waiting behind it.
+	cmd.WaitDelay = time.Second
+	out, err := cmd.CombinedOutput()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil // the command exited 0; only its child kept the pipe
+	}
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
 		if len(msg) > 200 {

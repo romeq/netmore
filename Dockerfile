@@ -15,7 +15,7 @@ RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY . .
 ARG VERSION=dev
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=1 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/netmore ./cmd/netmore
+    CGO_ENABLED=1 go build -trimpath -buildmode=pie -ldflags "-s -w -X main.version=${VERSION}" -o /out/netmore ./cmd/netmore
 
 FROM debian:${DEBIAN}-slim
 # libpcap: live capture. systemd: only for journalctl, to read sshd messages

@@ -71,6 +71,12 @@ detection (so bans happen while the scan is running); the full `scan_report` fol
 Activity below the threshold is remembered for `slow_scan_window` (6 h), so `-T0`/`-T1`
 scans still add up.
 
+**Limits.** Sources can be spoofed, so what NetMore keeps is bounded: 100 000 sources,
+500 000 flows and ICMP probes, and 1 048 576 targets and port records in all (262 144 per
+source). When the records run out, sources that never became scanners are dropped first,
+then the largest running scan is reported early; a report that hit its source's limit says
+so in a note.
+
 ## What is recognised
 
 | Technique | Recognised by | Reconstructed states |
@@ -88,7 +94,7 @@ scans still add up.
 | NSE `-sC` / `--script` | `Nmap Scripting Engine` User-Agent, `nmaplowercheck`, `SSH-…-Nmap-…` client idents, default-script paths (`/robots.txt`, `OPTIONS`, `PROPFIND`, `/.git/HEAD`). Version-category scripts run by plain `-sV` (`/HNAP1`, `/evox/about`, `POST /sdk`) are not mistaken for `-sC` | HTTP requests and SSH client strings listed |
 | Timing `-T0`…`-T2` | median gap between probes (5 min / 15 s / 0.4 s) | `-T3`/`-T4`/`-T5` reported as a probe rate |
 | Port selection | contiguous ranges → `-p a-b`, 65 535 → `-p-`, ~1000 non-contiguous → default top ports, ~100 → `-F` | |
-| Decoys `-D` / distributed scans | several sources sending the same probe order at the same moment | listed; note that spoofed sources may be innocent |
+| Decoys `-D` / distributed scans | several sources sending the same probe order at the same moment | up to 32 listed; note that spoofed sources may be innocent |
 | Other tools | ZMap (IP ID 54321), option-less raw SYN (masscan-like), OS-socket scanners | `Tool:` line |
 | Scanner origin | TTL of the scanner's *kernel* packets (nmap randomises raw-packet TTLs, so those are never used for distance), MAC on the local segment, rDNS, GeoIP/ASN | `Source:` line |
 
@@ -112,7 +118,13 @@ earlier `NOAUTH` error).
 
 SSH monitoring parses sshd messages from `/var/log/auth.log`, `/var/log/secure`, journald
 (`sshd`, `sshd-session`, `sshd-auth`), RFC 3164 and RFC 3339 syslog, busybox syslog and
-bare `sshd -E` files, including rsyslog's `message repeated N times`. It reports:
+bare `sshd -E` files, including rsyslog's `message repeated N times`. From journald only
+entries logged by root count (`_UID` 0, which journald takes from the kernel; the
+identifier `sshd` is anyone's to use), except logouts, which the user's session process
+logs. The client chooses its user name, and a name like `x from 203.0.113.50 port 22` is
+still attributed to the address sshd logged after it. Control characters and
+bidirectional overrides in user names and client messages are replaced with `?`. It
+reports:
 
 - `ssh_login` – every accepted login (user, method, key fingerprint). Escalated to
   *critical* when it follows ≥ threshold failures from the same address ("possible
@@ -288,7 +300,8 @@ NetMore does not manage firewall rules itself: it asks the blocking system the h
 already runs. Bans are triggered by the event kinds in `ban.on` (default `scan_alert`,
 `scan_report`, `ssh_bruteforce`) at or above `ban.min_severity` (default `medium`) and go
 to every enabled backend. Successful logins never cause bans. Addresses in `allowlist`,
-the host's own addresses and loopback are never banned, and neither are addresses the
+the host's own addresses, loopback and addresses that name no host (`0.0.0.0`, `::`,
+multicast, `255.255.255.255`) are never banned, and neither are addresses the
 backend's own admin settings exempt: the netmore jail's `ignoreip` and CrowdSec's parser
 whitelists (both are otherwise bypassed by direct ban requests). (`fail2ban.on`,
 `fail2ban.min_severity` and `fail2ban.recheck` from earlier versions still work.)
@@ -620,7 +633,10 @@ hosted services (Pushover, Pushbullet, Telegram, PagerDuty, Opsgenie), e.g. for 
 
 Every message carries the title, the summary (source/origin, tool, equivalent command,
 exposed ports, actions taken) and, for scans, the nmap-style reconstruction, truncated to
-each platform's limit. Delivery is asynchronous with three attempts.
+each platform's limit. Delivery is asynchronous with three attempts. Text the remote side
+chose (user names, requests) cannot mention a channel: mention syntax is neutralised per
+platform. Redirects are followed only within the target's host (and from `http` to
+`https` there), since the request carries the target's token in its URL, headers or body.
 
 ### Events and severities
 
@@ -685,11 +701,19 @@ and NetMore's report showed the same, delivered to a local ntfy server.
 - Payload-based detection (service probes, NSE, banners) needs plaintext; TLS and SSH
   encryption hide later traffic. Scan *technique* detection does not depend on payloads.
 - `-sW` is indistinguishable from `-sA` on the wire and is reported as ACK/Window.
-- Idle scans (`-sI`) appear to come from the zombie host; decoys (`-D`) are grouped, but
-  the spoofed addresses can be innocent – consider adding them to the allowlist or using
-  `ban.on` without `scan_alert` on networks where this matters.
+- Raw-packet probes can carry any source address, and only a completed handshake proves
+  one. Idle scans (`-sI`) appear to come from the zombie host and decoys (`-D`) are grouped,
+  but any scan alert or report can name, and with `ban.on` ban, an innocent address. Put
+  the addresses you cannot afford to block (your own, monitoring, resolvers, upstream
+  routers) in `allowlist`, and on networks where this matters leave `scan_alert` and
+  `scan_report` out of `ban.on`. Packets tunnelled to the host (IP-in-IP, 6in4, 4in6) count
+  as their outer protocol: the inner source is never read.
+- `auth.log` and `secure` hold whatever any local user sends to syslog as `sshd`
+  (`logger -t sshd …`), so on hosts with untrusted local users brute-force bans from these
+  files can be forged; journald entries cannot (see above).
 - Fragmented probes (`-f`), SCTP scans (`-sY`/`-sZ`) and nmap's IPv6 OS-detection probe
-  set are not specifically recognised (IPv6 port scans are).
+  set are not specifically recognised. IPv6 port scans are, including probes behind
+  hop-by-hop, routing or destination-options headers and unfragmented fragment headers.
 - `-T3`, `-T4` and `-T5` overlap; they are reported as a probe rate.
 - Plain `-sU` already sends nmap's protocol payloads (NTP, SNMP, DNS `version.bind`), so
   UDP traffic alone cannot reveal `-sV`. UDP versions are shown when the same scan also ran
@@ -729,9 +753,13 @@ contrib/            fail2ban jail, filter and action; systemd unit, drop-in, tmp
 make test
 ```
 
-`make test` runs the Go tests and the shell tests of the install and upgrade scripts. CI
+`make test` runs the Go tests and the shell tests of the install and upgrade scripts. The
+parsers of packets, banners, sshd lines and `fail2ban-client -d` output have fuzz targets;
+`go test` replays their seeds and any failing input saved under `testdata/fuzz`, and
+`go test ./internal/sshmon -run '^$' -fuzz FuzzUserName -fuzztime 1m` fuzzes one. CI
 (`.github/workflows/ci.yml`, on pushes to `main` and on pull requests) also runs gofmt,
-`go vet`, `go test -race`, shellcheck, the Docker build, and
+`go vet`, `go test -race`, shellcheck, govulncheck, each fuzz target for 30 s, the Docker
+build, and
 `contrib/install/e2e-upgrade.sh`: a real install on the runner's systemd that is upgraded,
 rolled back, reverted to a commit older than `make upgrade`, upgraded again by the timer's
 service and uninstalled.

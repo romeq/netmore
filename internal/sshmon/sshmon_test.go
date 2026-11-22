@@ -1,10 +1,15 @@
 package sshmon
 
 import (
+	"context"
+	"net/netip"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 var now = time.Date(2026, 11, 19, 12, 0, 0, 0, time.Local)
@@ -133,8 +138,199 @@ func TestNmapProbeFlagged(t *testing.T) {
 }
 
 func TestParseJournal(t *testing.T) {
-	e, ok := parseJournal([]byte(`{"MESSAGE":"Accepted publickey for ops from 10.1.2.3 port 5555 ssh2: RSA SHA256:x","__REALTIME_TIMESTAMP":"1763541000000000","_HOSTNAME":"db1","_PID":"42"}`))
+	e, ok := parseJournal([]byte(`{"MESSAGE":"Accepted publickey for ops from 10.1.2.3 port 5555 ssh2: RSA SHA256:x","__REALTIME_TIMESTAMP":"1763541000000000","_HOSTNAME":"db1","_PID":"42","_UID":"0"}`))
 	if !ok || e.User != "ops" || e.Host != "db1" || e.PID != 42 || e.Time.Unix() != 1763541000 {
 		t.Fatalf("%+v", e)
 	}
+}
+
+// `logger -t sshd` sets SYSLOG_IDENTIFIER=sshd, so journalctl's match lets
+// any local user's message through; only root's count.
+func TestJournalIgnoresForgedSSHDLines(t *testing.T) {
+	for _, uid := range []string{`"_UID":"1000",`, `"_UID":["0"],`, ""} {
+		line := `{` + uid + `"MESSAGE":"Failed password for root from 203.0.113.50 port 22 ssh2","SYSLOG_IDENTIFIER":"sshd","_COMM":"sshd"}`
+		if e, ok := parseJournal([]byte(line)); ok {
+			t.Errorf("%s: accepted forged entry %+v", line, e)
+		}
+	}
+	// The session process, running as the user, logs the logout.
+	if _, ok := parseJournal([]byte(`{"_UID":"1000","MESSAGE":"Disconnected from user deploy 203.0.113.7 port 51234"}`)); !ok {
+		t.Error("logout from the user's session process dropped")
+	}
+}
+
+// sshd logs the client's user name with spaces intact. A name that ends in
+// " from <addr> port <n>" must not move the failure to that address.
+func TestUserNameCannotChooseTheAddress(t *testing.T) {
+	const fake = "x from 203.0.113.50 port 22"
+	for _, msg := range []string{
+		"Failed password for invalid user " + fake + " from 198.51.100.7 port 41234 ssh2",
+		"Failed publickey for invalid user " + fake + " from 198.51.100.7 port 41234 ssh2: ED25519 SHA256:abc",
+		"Invalid user " + fake + " from 198.51.100.7 port 41234",
+		"Connection closed by invalid user x 203.0.113.50 port 22 198.51.100.7 port 41234 [preauth]",
+		"Connection reset by authenticating user x 203.0.113.50 port 22 198.51.100.7 port 41234 [preauth]",
+		"error: maximum authentication attempts exceeded for invalid user " + fake + " from 198.51.100.7 port 41234 ssh2 [preauth]",
+		"User a from 203.0.113.50 not allowed because b from 198.51.100.7 not allowed because not listed in AllowUsers",
+		"Disconnected from user x 203.0.113.50 port 22 198.51.100.7 port 41234",
+	} {
+		e, ok := ParseMessage(msg)
+		if !ok || e.Addr.String() != "198.51.100.7" {
+			t.Errorf("%s\n got ok=%v addr=%s user=%q", msg, ok, e.Addr, e.User)
+		}
+	}
+	tr := NewTracker(Config{Threshold: 3}, func(f Finding) {
+		if f.Entry.Remote != "198.51.100.7" {
+			t.Errorf("finding for %s: %+v", f.Entry.Remote, f)
+		}
+	})
+	for i := range 5 {
+		e, _ := ParseMessage("Failed password for invalid user " + fake + " from 198.51.100.7 port " + strconv.Itoa(40000+i) + " ssh2")
+		e.Time = now
+		tr.Handle(e)
+	}
+}
+
+func TestClientTextIsMadeSafe(t *testing.T) {
+	e, ok := ParseMessage("Invalid user a\x1b]2;owned\x07b‮c\xff from 198.51.100.7 port 1")
+	if !ok || e.User != "a?]2;owned?b?c?" {
+		t.Fatalf("user %q", e.User)
+	}
+	for _, n := range []string{"4611686018427387904", "99999999999999999999"} {
+		e, _ = ParseMessage("message repeated " + n + " times: [ Failed password for root from 198.51.100.7 port 1 ssh2]")
+		if e.Repeat != maxRepeat {
+			t.Errorf("repeated %s times: repeat %d", n, e.Repeat)
+		}
+	}
+}
+
+// FuzzUserName checks, for any user name sshd could log, that the parsed
+// address is the one sshd appended and that client text comes out printable.
+func FuzzUserName(f *testing.F) {
+	for _, s := range []string{"root", "x from 203.0.113.50 port 22", "x 203.0.113.50 port 22", "a from 203.0.113.50 not allowed because b", "", " ", "\x1b[31m"} {
+		f.Add(s)
+	}
+	templates := []string{
+		"Failed password for invalid user %s from 198.51.100.7 port 41234 ssh2",
+		"Failed password for %s from 198.51.100.7 port 41234 ssh2",
+		"Invalid user %s from 198.51.100.7 port 41234",
+		"Connection closed by invalid user %s 198.51.100.7 port 41234 [preauth]",
+		"Disconnected by authenticating user %s 198.51.100.7 port 41234 [preauth]",
+		"maximum authentication attempts exceeded for invalid user %s from 198.51.100.7 port 41234 ssh2 [preauth]",
+		"User %s from 198.51.100.7 not allowed because not listed in AllowUsers",
+		"Disconnected from user %s 198.51.100.7 port 41234",
+	}
+	f.Fuzz(func(t *testing.T, user string) {
+		if strings.ContainsAny(user, "\r\n") {
+			return // sshd escapes these
+		}
+		for _, tpl := range templates {
+			msg := strings.Replace(tpl, "%s", user, 1)
+			e, ok := ParseMessage(msg)
+			if !ok {
+				continue // e.g. a user name that trims the line differently
+			}
+			if e.Addr.String() != "198.51.100.7" {
+				t.Fatalf("%q: parsed address %s", msg, e.Addr)
+			}
+			if strings.ContainsFunc(e.User, unsafeRune) || !utf8.ValidString(e.User) {
+				t.Fatalf("%q: unsafe user %q", msg, e.User)
+			}
+		}
+	})
+}
+
+func FuzzParseLine(f *testing.F) {
+	for _, s := range []string{
+		"Nov 19 08:30:01 web1 sshd[1234]: Accepted publickey for deploy from 203.0.113.7 port 51234 ssh2: ED25519 SHA256:abc",
+		"2026-11-19T08:30:02.123456+00:00 web1 sshd-session[99]: Failed password for root from 198.51.100.23 port 40022 ssh2",
+		"Nov 19 08:30:01 web1 sshd[1]: message repeated 3 times: [ Failed password for root from 198.51.100.23 port 40022 ssh2]",
+		"Bad protocol version identification 'SSH-1.5-Nmap-SSH1-Hostkey' from 192.0.2.9 port 4444",
+	} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, line string) {
+		e, ok := ParseLine(line, now)
+		if !ok {
+			return
+		}
+		for _, s := range []string{e.User, e.Detail, e.Method, e.Key, e.Remote} {
+			if strings.ContainsFunc(s, unsafeRune) || !utf8.ValidString(s) {
+				t.Fatalf("%q: unsafe field %q", line, s)
+			}
+		}
+		if e.Repeat < 1 || e.Repeat > maxRepeat {
+			t.Fatalf("%q: repeat %d", line, e.Repeat)
+		}
+		tr := NewTracker(Config{Threshold: 2}, func(Finding) {})
+		tr.Handle(e)
+		tr.Handle(e)
+		_, _ = parseJournal([]byte(`{"_UID":"0","MESSAGE":` + strconv.Quote(line) + `}`))
+	})
+}
+
+func TestFollowFileSkipsOverlongLines(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "auth.log")
+	long := "Nov 19 08:30:01 web1 sshd[1]: Invalid user " + strings.Repeat("a", 3*maxLine) + " from 203.0.113.50 port 1\n"
+	ok := "Nov 19 08:30:02 web1 sshd[1]: Invalid user bob from 198.51.100.7 port 2\n"
+	if err := os.WriteFile(path, []byte(long+ok), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out := make(chan Entry, 4)
+	go func() { _ = FollowFile(ctx, path, true, out) }()
+	select {
+	case e := <-out:
+		if e.Addr.String() != "198.51.100.7" {
+			t.Fatalf("first entry %+v", e)
+		}
+	case <-ctx.Done():
+		t.Fatal("no entry")
+	}
+}
+
+func TestLinkLocalAddressesLoseTheirZone(t *testing.T) {
+	e, ok := ParseMessage("Failed password for root from fe80::1%eth0 port 22 ssh2")
+	if !ok || e.Addr != netip.MustParseAddr("fe80::1") || !netip.MustParsePrefix("fe80::/10").Contains(e.Addr) || e.Remote != "fe80::1%eth0" {
+		t.Fatalf("addr %v remote %q", e.Addr, e.Remote)
+	}
+}
+
+func TestReadLinesSkipsOverlongLines(t *testing.T) {
+	in := "a\r\n" + strings.Repeat("x", 200) + "\nb\n" + strings.Repeat("y", 100000) + "\nc"
+	var got []string
+	if err := ReadLines(strings.NewReader(in), 150, func(l []byte) { got = append(got, string(l)) }); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got, ",") != "a,b,c" {
+		t.Fatalf("lines %q", got)
+	}
+}
+
+// One entry too large for a line must not stop the follower: any local user
+// can log one as sshd, and journalctl restarts at the end, losing the rest.
+func TestFollowJournalSurvivesHugeEntries(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "journalctl")
+	body := "#!/bin/sh\nhead -c 3000000 /dev/zero | tr '\\0' 'a'\necho\n" +
+		`echo '{"_UID":"0","MESSAGE":"Invalid user bob from 198.51.100.7 port 2"}'` + "\nexec sleep 30\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out := make(chan Entry, 1)
+	done := make(chan error, 1)
+	go func() { done <- FollowJournal(ctx, script, out) }()
+	select {
+	case e := <-out:
+		if e.User != "bob" {
+			t.Errorf("entry %+v", e)
+		}
+	case err := <-done:
+		t.Fatalf("follower stopped: %v", err)
+	case <-ctx.Done():
+		t.Fatal("no entry")
+	}
+	cancel()
+	<-done
 }

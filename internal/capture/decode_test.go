@@ -2,9 +2,12 @@ package capture
 
 import (
 	"bytes"
+	"context"
+	"encoding/binary"
 	"net"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -136,4 +139,227 @@ func TestPickInterface(t *testing.T) {
 	if got, _ := pickInterface(nil, devs[:2]); got != "docker0" {
 		t.Errorf("only virtual interfaces: got %q", got)
 	}
+}
+
+// ip6raw builds a raw IPv6 datagram: fixed header, then exts (each already
+// framed), then l4 behind next.
+func ip6raw(src, dst net.IP, first uint8, exts, l4 []byte) []byte {
+	b := make([]byte, 40, 40+len(exts)+len(l4))
+	b[0] = 0x60
+	binary.BigEndian.PutUint16(b[4:6], uint16(len(exts)+len(l4)))
+	b[6], b[7] = first, 64
+	copy(b[8:24], src.To16())
+	copy(b[24:40], dst.To16())
+	return append(append(b, exts...), l4...)
+}
+
+func synBytes(t *testing.T, src, dst net.IP) []byte {
+	ip6 := &layers.IPv6{Version: 6, NextHeader: layers.IPProtocolTCP, SrcIP: src, DstIP: dst}
+	tcp := &layers.TCP{SrcPort: 41000, DstPort: 22, SYN: true, Window: 1024}
+	_ = tcp.SetNetworkLayerForChecksum(ip6)
+	return serialize(t, tcp)
+}
+
+// A tunnelled packet's inner source never reached this host's stack; it must
+// not be reported as the sender.
+func TestDecodeTunnelKeepsOuterSource(t *testing.T) {
+	outer4, spoofed4 := net.IP{198, 51, 100, 7}, net.IP{203, 0, 113, 50}
+	src6, dst6, spoofed6 := net.ParseIP("2001:db8::7"), net.ParseIP("2001:db8::5"), net.ParseIP("2001:db8:bad::1")
+	syn := func(ip gopacket.NetworkLayer) *layers.TCP {
+		tcp := &layers.TCP{SrcPort: 1, DstPort: 22, SYN: true, Window: 1024}
+		_ = tcp.SetNetworkLayerForChecksum(ip)
+		return tcp
+	}
+	eth := func(et uint16) []byte {
+		return binary.BigEndian.AppendUint16(append(append([]byte(nil), macB...), macA...), et)
+	}
+	eth4, eth6 := eth(0x0800), eth(0x86dd)
+	inner4 := &layers.IPv4{Version: 4, TTL: 64, Protocol: layers.IPProtocolTCP, SrcIP: spoofed4, DstIP: ipB}
+	inner6 := &layers.IPv6{Version: 6, HopLimit: 64, NextHeader: layers.IPProtocolTCP, SrcIP: spoofed6, DstIP: dst6}
+	for name, tc := range map[string]struct {
+		frame []byte
+		src   string
+		proto uint8
+	}{
+		"ipip": {append(eth4, serialize(t, &layers.IPv4{Version: 4, TTL: 64, Protocol: layers.IPProtocolIPv4, SrcIP: outer4, DstIP: ipB},
+			inner4, syn(inner4))...), "198.51.100.7", 4},
+		"6in4": {append(eth4, serialize(t, &layers.IPv4{Version: 4, TTL: 64, Protocol: layers.IPProtocolIPv6, SrcIP: outer4, DstIP: ipB},
+			inner6, syn(inner6))...), "198.51.100.7", 41},
+		"6in6":                {append(eth6, ip6raw(src6, dst6, 41, nil, serialize(t, inner6, syn(inner6)))...), "2001:db8::7", 41},
+		"4in6 behind options": {append(eth6, ip6raw(src6, dst6, 60, []byte{4, 0, 1, 4, 0, 0, 0, 0}, serialize(t, inner4, syn(inner4)))...), "2001:db8::7", 4},
+	} {
+		p, ok := NewDecoder(layers.LinkTypeEthernet, 512).Decode(tc.frame, time.Unix(1, 0))
+		if !ok || p.Src.String() != tc.src || p.Proto != tc.proto || p.TCP != nil {
+			t.Errorf("%s: ok=%v %+v", name, ok, p)
+		}
+	}
+}
+
+// The host's stack skips these extension headers, so a probe behind them is
+// still a port probe.
+func TestDecodeIPv6ExtensionHeaders(t *testing.T) {
+	src, dst := net.ParseIP("2001:db8::23"), net.ParseIP("2001:db8::5")
+	syn := synBytes(t, src, dst)
+	pad := func(next uint8) []byte { return []byte{next, 0, 1, 4, 0, 0, 0, 0} } // PadN
+	for name, tc := range map[string]struct {
+		first uint8
+		exts  []byte
+		tcp   bool
+		proto uint8
+	}{
+		"hop-by-hop":           {0, pad(6), true, 6},
+		"destination options":  {60, pad(6), true, 6},
+		"routing then options": {43, append([]byte{60, 0, 0, 0, 0, 0, 0, 0}, pad(6)...), true, 6},
+		"atomic fragment":      {44, []byte{6, 0, 0, 0, 0, 0, 0, 1}, true, 6},
+		"first fragment":       {44, []byte{6, 0, 0, 1, 0, 0, 0, 1}, false, 6},
+		"later fragment":       {44, []byte{6, 0, 0, 8, 0, 0, 0, 1}, false, 6},
+		"truncated options":    {60, []byte{6, 4, 1, 4, 0, 0, 0, 0}, false, 60},
+	} {
+		p, ok := NewDecoder(layers.LinkTypeRaw, 512).Decode(ip6raw(src, dst, tc.first, tc.exts, syn), time.Unix(1, 0))
+		if !ok || (p.TCP != nil) != tc.tcp || p.Proto != tc.proto || tc.tcp && (p.DstPort != 22 || p.TCP.Flags != packet.SYN) {
+			t.Errorf("%s: ok=%v proto=%d tcp=%+v", name, ok, p.Proto, p.TCP)
+		}
+	}
+	// An ICMPv6 error quoting such a probe names the probe's transport.
+	inner := ip6raw(src, dst, 60, pad(17), []byte{0xa0, 0x00, 0x00, 0xa1, 0, 8, 0, 0})
+	icmp := append([]byte{1, 4, 0, 0, 0, 0, 0, 0}, inner...)
+	p, ok := NewDecoder(layers.LinkTypeRaw, 512).Decode(ip6raw(dst, src, 58, nil, icmp), time.Unix(1, 0))
+	if !ok || p.ICMP == nil || p.ICMP.Inner == nil || p.ICMP.Inner.Proto != packet.ProtoUDP || p.ICMP.Inner.DstPort != 161 {
+		t.Fatalf("icmp %+v", p)
+	}
+}
+
+func TestDecodeRejectsMappedIPv6Sources(t *testing.T) {
+	mapped, dst := net.ParseIP("::ffff:203.0.113.50"), net.ParseIP("2001:db8::5")
+	frame := ip6raw(mapped, dst, 6, nil, synBytes(t, mapped, dst))
+	if p, ok := NewDecoder(layers.LinkTypeRaw, 512).Decode(frame, time.Unix(1, 0)); ok {
+		t.Fatalf("decoded %+v", p)
+	}
+}
+
+// FuzzDecode feeds arbitrary frames to every link type the decoder knows.
+// Besides not panicking, a decoded packet must be internally consistent,
+// since the tracker trusts it.
+func FuzzDecode(f *testing.F) {
+	t := &testing.T{}
+	src, dst := net.ParseIP("2001:db8::23"), net.ParseIP("2001:db8::5")
+	f.Add(uint8(0), nmapSYN(t))
+	f.Add(uint8(1), ip6raw(src, dst, 0, []byte{6, 0, 1, 4, 0, 0, 0, 0}, synBytes(t, src, dst)))
+	f.Add(uint8(1), ip6raw(src, dst, 44, []byte{60, 0, 0, 0, 0, 0, 0, 1}, []byte{6, 0, 1, 4, 0, 0, 0, 0}))
+	f.Add(uint8(1), ip6raw(src, dst, 58, nil, []byte{1, 4, 0, 0, 0, 0, 0, 0, 0x60}))
+	f.Add(uint8(2), []byte{0, 0, 0, 2, 0x45, 0, 0, 20})
+	links := []layers.LinkType{layers.LinkTypeEthernet, layers.LinkTypeRaw, layers.LinkTypeNull, layers.LinkTypeLoop,
+		layers.LinkTypeLinuxSLL, layers.LinkTypeLinuxSLL2, layers.LinkTypeIPv4, layers.LinkTypeIPv6, 12, 14}
+	decoders := make([]*Decoder, len(links))
+	for i, l := range links {
+		decoders[i] = NewDecoder(l, 64)
+	}
+	f.Fuzz(func(t *testing.T, link uint8, frame []byte) {
+		d := decoders[int(link)%len(decoders)]
+		p, ok := d.Decode(frame, time.Unix(1, 0))
+		if !ok {
+			return
+		}
+		switch {
+		case !p.Src.IsValid() || !p.Dst.IsValid() || p.Src.Is4() != p.Dst.Is4():
+			t.Fatalf("addresses %v -> %v", p.Src, p.Dst)
+		case p.Src.Is4In6() || p.Dst.Is4In6():
+			t.Fatalf("mapped address %v -> %v", p.Src, p.Dst)
+		case len(p.Payload) > 64:
+			t.Fatalf("payload %d bytes", len(p.Payload))
+		case p.TCP != nil && p.Proto != packet.ProtoTCP:
+			t.Fatalf("tcp header with protocol %d", p.Proto)
+		case p.ICMP != nil && p.Proto != packet.ProtoICMP && p.Proto != packet.ProtoICMPv6:
+			t.Fatalf("icmp header with protocol %d", p.Proto)
+		case p.Proto == 4 || p.Proto == 41:
+			if p.TCP != nil || p.ICMP != nil {
+				t.Fatalf("decoded inside a tunnel: %+v", p)
+			}
+		}
+		if p.TCP != nil {
+			_, _ = p.TCP.MSS()
+			_, _ = p.TCP.TSval()
+		}
+		_ = p.ICMPKind()
+		_ = p.UnreachReason()
+	})
+}
+
+// fakeHandle fails the test when used after Close or from two goroutines at
+// once, which with a real pcap handle is memory corruption in libpcap.
+type fakeHandle struct {
+	t      *testing.T
+	busy   atomic.Bool
+	closed atomic.Bool
+	stats  atomic.Int32
+}
+
+func (h *fakeHandle) enter() {
+	if h.closed.Load() {
+		h.t.Error("handle used after Close")
+	}
+	if !h.busy.CompareAndSwap(false, true) {
+		h.t.Error("handle used concurrently")
+	}
+}
+func (h *fakeHandle) leave() { h.busy.Store(false) }
+
+func (h *fakeHandle) ReadPacketData() ([]byte, gopacket.CaptureInfo, error) {
+	h.enter()
+	defer h.leave()
+	time.Sleep(time.Millisecond)
+	return nil, gopacket.CaptureInfo{}, pcap.NextErrorTimeoutExpired
+}
+func (h *fakeHandle) LinkType() layers.LinkType { return layers.LinkTypeEthernet }
+func (h *fakeHandle) Stats() (*pcap.Stats, error) {
+	h.enter()
+	defer h.leave()
+	h.stats.Add(1)
+	return &pcap.Stats{PacketsReceived: 10, PacketsDropped: 2, PacketsIfDropped: 1}, nil
+}
+func (h *fakeHandle) Close() { h.enter(); h.closed.Store(true); h.leave() }
+
+func TestLiveStatsNeverTouchesTheHandle(t *testing.T) {
+	h := &fakeHandle{t: t}
+	l := &Live{h: h, name: "eth0"}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer l.Close()
+		_ = Run(ctx, l, 64, make(chan *packet.Packet, 1), false, nil)
+	}()
+	for ctx.Err() == nil {
+		l.Stats()
+	}
+	<-done
+	if recv, drop := l.Stats(); recv != 10 || drop != 3 || h.stats.Load() != 1 {
+		t.Errorf("stats %d/%d after %d handle calls", recv, drop, h.stats.Load())
+	}
+}
+
+// FuzzReadFile feeds arbitrary pcap and pcapng files to what
+// `netmore analyze -r` reads them with.
+func FuzzReadFile(f *testing.F) {
+	if b, err := os.ReadFile("../scan/testdata/nmap_fin.pcap"); err == nil {
+		f.Add(b[:min(len(b), 4096)])
+	}
+	// pcapng: a section header block, then an interface description.
+	f.Add([]byte("\x0a\x0d\x0d\x0a\x1c\x00\x00\x00\x4d\x3c\x2b\x1a\x01\x00\x00\x00\xff\xff\xff\xff\xff\xff\xff\xff\x1c\x00\x00\x00" +
+		"\x01\x00\x00\x00\x14\x00\x00\x00\x01\x00\x00\x00\x00\x00\x04\x00\x14\x00\x00\x00"))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		src, err := readerOf(bytes.NewReader(b))
+		if err != nil {
+			return
+		}
+		dec := NewDecoder(src.LinkType(), 64)
+		for range 1000 {
+			data, ci, err := src.ReadPacketData()
+			if err != nil {
+				return
+			}
+			dec.Decode(data, ci.Timestamp)
+		}
+	})
 }

@@ -235,6 +235,8 @@ type Session struct {
 	halfOpen    int
 	fullOpen    int
 	traceroute  int
+	records     int  // targets and records charged to the tracker's budget
+	capped      bool // the budget ran out: some probes have no port record
 	alerted     bool
 	alertSent   bool
 	alertDue    time.Time
@@ -289,15 +291,17 @@ func (s *Session) record(tg *target, k recKey, at time.Time) *record {
 	return rec
 }
 
-func (s *Session) dropRecord(tg *target, rec *record) {
+// dropRecord removes rec and reports whether it was still held.
+func (s *Session) dropRecord(tg *target, rec *record) bool {
 	k := recKey{rec.key, rec.tech}
 	if tg.recs[k] != rec {
-		return
+		return false
 	}
 	delete(tg.recs, k)
 	if tg.ports[rec.key]--; tg.ports[rec.key] <= 0 {
 		delete(tg.ports, rec.key)
 	}
+	return true
 }
 
 func (s *Session) confirm(tg *target, rec *record) {

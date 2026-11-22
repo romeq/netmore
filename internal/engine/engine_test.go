@@ -87,3 +87,26 @@ func TestBanActions(t *testing.T) {
 		t.Errorf("actions %q", acts)
 	}
 }
+
+type countingBackend struct{ n *int }
+
+func (c countingBackend) Name() string                           { return "count" }
+func (c countingBackend) Close()                                 {}
+func (c countingBackend) Ban(context.Context, ban.Request) error { *c.n++; return nil }
+
+// Probes can carry any source address, including ones that are no host.
+func TestNoBanForNonHostAddresses(t *testing.T) {
+	var bans int
+	e := New(Options{Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Ban: ban.NewManager(time.Hour, time.Hour, countingBackend{&bans}),
+		BanOn: map[event.Kind]bool{event.ScanReport: true}, BanMin: event.Medium})
+	for _, ip := range []string{"0.0.0.0", "::", "255.255.255.255", "224.0.0.1", "ff02::1"} {
+		ev := ScanEvent(&scan.Report{Final: true, Source: netip.MustParseAddr(ip), Techniques: []scan.TechniqueSummary{{Flag: "-sS"}}}, "")
+		e.ban(context.Background(), ev, netip.MustParseAddr(ip), &history{})
+		if len(ev.Actions) != 1 || !strings.Contains(ev.Actions[0], "not banned") {
+			t.Errorf("%s: actions %v", ip, ev.Actions)
+		}
+	}
+	if bans != 0 {
+		t.Errorf("%d bans", bans)
+	}
+}

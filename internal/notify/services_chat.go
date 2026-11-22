@@ -70,7 +70,8 @@ func (x *Matrix) Send(ctx context.Context, m Message) error {
 		return err
 	}
 	// An event may be 64 KiB; the details appear in both bodies.
-	details := Truncate(m.Details, 20000)
+	details := Truncate(noMentions(m.Details), 20000)
+	m.Title, m.Body = noMentions(m.Title), noMentions(m.Body)
 	plain := m.Title + "\n" + m.Body
 	formatted := "<b>" + html.EscapeString(m.Title) + "</b><br>" + strings.ReplaceAll(html.EscapeString(m.Body), "\n", "<br>")
 	if details != "" {
@@ -175,13 +176,14 @@ type ChatWebhook struct {
 	name, URL, Channel string
 	Bold               string
 	Limit              int
+	Defang             func(string) string // neutralises mention syntax
 	client             *http.Client
 }
 
 func (w *ChatWebhook) Name() string { return w.name }
 
 func (w *ChatWebhook) Send(ctx context.Context, m Message) error {
-	payload := map[string]string{"text": compose(w.Bold+m.Title+w.Bold+"\n"+m.Body, m.Details, w.Limit, "```")}
+	payload := map[string]string{"text": compose(w.Bold+w.Defang(m.Title)+w.Bold+"\n"+w.Defang(m.Body), w.Defang(m.Details), w.Limit, "```")}
 	if w.Channel != "" {
 		payload["channel"] = w.Channel
 	}
@@ -192,21 +194,22 @@ func buildMattermost(c TargetConfig, name string) (Notifier, error) {
 	if c.URL == "" {
 		return nil, errors.New("url (incoming webhook) is required")
 	}
-	return &ChatWebhook{name: name, URL: c.URL, Channel: c.Channel, Bold: "**", Limit: 16000, client: httpClient}, nil
+	return &ChatWebhook{name: name, URL: c.URL, Channel: c.Channel, Bold: "**", Limit: 16000, Defang: noMentions, client: httpClient}, nil
 }
 
 func buildRocketChat(c TargetConfig, name string) (Notifier, error) {
 	if c.URL == "" {
 		return nil, errors.New("url (incoming webhook) is required")
 	}
-	return &ChatWebhook{name: name, URL: c.URL, Channel: c.Channel, Bold: "*", Limit: 4900, client: httpClient}, nil
+	return &ChatWebhook{name: name, URL: c.URL, Channel: c.Channel, Bold: "*", Limit: 4900, Defang: noMentions, client: httpClient}, nil
 }
 
 func buildGoogleChat(c TargetConfig, name string) (Notifier, error) {
 	if c.URL == "" {
 		return nil, errors.New("url (space webhook) is required")
 	}
-	return &ChatWebhook{name: name, URL: c.URL, Bold: "*", Limit: 4000, client: httpClient}, nil
+	// Google Chat mentions everyone with <users/all> and links with <url|text>.
+	return &ChatWebhook{name: name, URL: c.URL, Bold: "*", Limit: 4000, Defang: strings.NewReplacer("<", "<\u2060").Replace, client: httpClient}, nil
 }
 
 // Zulip sends a channel (stream) message, or a direct message when only
@@ -221,7 +224,7 @@ func (z *Zulip) Name() string { return z.name }
 
 func (z *Zulip) Send(ctx context.Context, m Message) error {
 	form := url.Values{}
-	form.Set("content", compose("**"+m.Title+"**\n"+m.Body, m.Details, 10000, "```"))
+	form.Set("content", compose("**"+noMentions(m.Title)+"**\n"+noMentions(m.Body), noMentions(m.Details), 10000, "```"))
 	if z.Channel != "" {
 		form.Set("type", "stream")
 		form.Set("to", z.Channel)

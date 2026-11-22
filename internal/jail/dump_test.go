@@ -3,6 +3,7 @@ package jail
 import (
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -46,4 +47,31 @@ func TestParseDump(t *testing.T) {
 	if !reflect.DeepEqual(j.IgnoreIP, []string{"127.0.0.1/8", "::1", "10.0.0.0/8"}) || j.Opt("maxretry") != "3" || j.Actions[0].Name != "ufw" {
 		t.Errorf("ufw jail %+v", j)
 	}
+}
+
+// fail2ban-client -d output is parsed in the running daemon, where a stack
+// overflow cannot be recovered.
+func TestParsePyListLimitsNesting(t *testing.T) {
+	deep := strings.Repeat("[", 1<<20) + strings.Repeat("]", 1<<20)
+	if _, err := parsePyList(deep); err == nil {
+		t.Fatal("accepted a list nested a million deep")
+	}
+	ok := strings.Repeat("[", maxDepth) + strings.Repeat("]", maxDepth)
+	if _, err := parsePyList(ok); err != nil {
+		t.Fatalf("depth %d: %v", maxDepth, err)
+	}
+}
+
+func FuzzParseDump(f *testing.F) {
+	if b, err := os.ReadFile("../doctor/testdata/f2b-dump-debian.txt"); err == nil {
+		f.Add(b)
+	}
+	f.Add([]byte(`['set', 'netmore', 'addignoreip', '192.0.2.0/24', "\\x4", '\\U0010ffff']`))
+	f.Add([]byte(`['multi-set', 'netmore', 'action', 'a', [['k', 'v'], ['x']]]`))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		for _, j := range ParseDump(b) {
+			_ = parseIgnoreIP(j.IgnoreIP)
+			_ = j.Opt("bantime")
+		}
+	})
 }

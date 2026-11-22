@@ -2,6 +2,7 @@ package sshmon
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,10 @@ import (
 	"strconv"
 	"time"
 )
+
+// maxLine bounds one log line; syslog daemons cut messages far shorter, so
+// anything longer is not sshd's and is skipped rather than buffered.
+const maxLine = 64 << 10
 
 // FollowFile tails path like `tail -F`: it survives rotation (new inode) and
 // truncation, and waits for the file to appear. With fromStart=false it
@@ -23,6 +28,7 @@ func FollowFile(ctx context.Context, path string, fromStart bool, out chan<- Ent
 		r      *bufio.Reader
 		offset int64
 		buf    []byte
+		long   bool // inside a line longer than maxLine, which is skipped
 		first  = true
 	)
 	defer func() {
@@ -50,7 +56,7 @@ func FollowFile(ctx context.Context, path string, fromStart bool, out chan<- Ent
 		if f != nil {
 			f.Close()
 		}
-		f, info, r, buf = nf, st, bufio.NewReaderSize(nf, 64<<10), buf[:0]
+		f, info, r, buf, long = nf, st, bufio.NewReaderSize(nf, 64<<10), buf[:0], false
 		return true
 	}
 	for {
@@ -67,8 +73,17 @@ func FollowFile(ctx context.Context, path string, fromStart bool, out chan<- Ent
 		for {
 			line, err := r.ReadSlice('\n')
 			offset += int64(len(line))
-			buf = append(buf, line...)
+			if !long {
+				buf = append(buf, line...)
+			}
+			if len(buf) > maxLine {
+				buf, long = buf[:0], true
+			}
 			if err == nil {
+				if long {
+					long = false
+					continue
+				}
 				if e, ok := ParseLine(string(buf), time.Now()); ok {
 					select {
 					case out <- e:
@@ -97,7 +112,7 @@ func FollowFile(ctx context.Context, path string, fromStart bool, out chan<- Ent
 			open(false)
 		case st.Size() < offset:
 			if _, err := f.Seek(0, io.SeekStart); err == nil {
-				offset, buf = 0, buf[:0]
+				offset, buf, long = 0, buf[:0], false
 				r.Reset(f)
 			}
 		}
@@ -130,25 +145,54 @@ func FollowJournal(ctx context.Context, journalctl string, out chan<- Entry) err
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	sc := bufio.NewScanner(stdout)
-	sc.Buffer(make([]byte, 64<<10), 1<<20)
-	for sc.Scan() {
-		if e, ok := parseJournal(sc.Bytes()); ok {
+	// Any local user can log an entry with a thousand fields as sshd; one
+	// line past the limit must not stop the follower (bufio.Scanner would).
+	readErr := ReadLines(stdout, 1<<20, func(line []byte) {
+		if e, ok := parseJournal(line); ok {
 			select {
 			case out <- e:
 			case <-ctx.Done():
 			}
 		}
-	}
-	scanErr := sc.Err()
+	})
 	err = cmd.Wait()
 	if ctx.Err() != nil {
 		return nil
 	}
 	if err == nil {
-		err = scanErr
+		err = readErr
 	}
 	return err
+}
+
+// ReadLines calls fn with each line of r, without its line ending, and skips
+// lines longer than max instead of failing on them.
+func ReadLines(r io.Reader, max int, fn func([]byte)) error {
+	br := bufio.NewReaderSize(r, 64<<10)
+	var buf []byte
+	long := false
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if !long {
+			buf = append(buf, chunk...)
+		}
+		if len(buf) > max {
+			buf, long = buf[:0], true
+		}
+		switch {
+		case errors.Is(err, bufio.ErrBufferFull):
+			continue
+		case err != nil && !errors.Is(err, io.EOF):
+			return err
+		}
+		if !long && len(buf) > 0 {
+			fn(bytes.TrimRight(buf, "\r\n"))
+		}
+		if err != nil {
+			return nil
+		}
+		buf, long = buf[:0], false
+	}
 }
 
 func parseJournal(b []byte) (Entry, bool) {
@@ -157,6 +201,7 @@ func parseJournal(b []byte) (Entry, bool) {
 		Realtime string `json:"__REALTIME_TIMESTAMP"`
 		Host     string `json:"_HOSTNAME"`
 		PID      string `json:"_PID"`
+		UID      any    `json:"_UID"`
 	}
 	if json.Unmarshal(b, &rec) != nil {
 		return Entry{}, false
@@ -167,6 +212,13 @@ func parseJournal(b []byte) (Entry, bool) {
 	}
 	e, ok := ParseMessage(msg)
 	if !ok {
+		return Entry{}, false
+	}
+	// Any local user can log as sshd (logger -t sshd), but journald takes
+	// _UID from the sender's kernel credentials. sshd logs authentication as
+	// root; only the logout line comes from the session process, which runs
+	// as the user.
+	if uid, _ := rec.UID.(string); uid != "0" && e.Type != Logout {
 		return Entry{}, false
 	}
 	e.Time = time.Now()
