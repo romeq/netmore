@@ -305,3 +305,18 @@ func TestWebhookCompactKeepsEvent(t *testing.T) {
 		t.Errorf("event = %v", got["event"])
 	}
 }
+
+func TestDeliverCompactPerRoute(t *testing.T) {
+	short, full := &fake{}, &fake{}
+	d := NewDispatcher([]Route{{Notifier: short, Compact: true}, {Notifier: full}}, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	d.deliver(context.Background(), sample())
+	if len(short.sent) != 1 || len(full.sent) != 1 {
+		t.Fatalf("sent short=%d full=%d", len(short.sent), len(full.sent))
+	}
+	if m := short.sent[0]; m.Body != "banned via fail2ban jail netmore" || m.Details != "" {
+		t.Errorf("compact route got %+v", m)
+	}
+	if m := full.sent[0]; !strings.Contains(m.Body, "Tool: nmap") || m.Details == "" {
+		t.Errorf("full route got %+v", m)
+	}
+}
