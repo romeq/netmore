@@ -677,6 +677,7 @@ The most important settings:
 | `ssh.source` | auto | `auto` (existing files, else journald), `file`, `journald` |
 | `notify.min_severity` | medium | lower-severity events are stored, not sent |
 | `notify.cooldown` | 10m | one notification per (kind, source) per cooldown; logins always sent |
+| `notify.scan_progress` | true | send a short alert when a scan starts; the report then arrives silently on targets that delivered it |
 | `notify.compact` | false | title and one line per notification, no reconstruction; `compact` on a target overrides it |
 | `ban.on`, `ban.min_severity` | scan and brute-force events, medium | which events ban their source (`scan_return` bans when a scanner comes back) |
 | `fail2ban.enabled` | false | ban through fail2ban |
@@ -747,6 +748,8 @@ the title and the ban result, and setup warnings the problems without the fixes.
 reconstruction. A title-only message on ntfy shows the topic's display name above it (set one
 in the ntfy app). `webhook` and `command` keep the full `event` JSON.
 
+When a target delivered a scan's `scan_alert`, its `scan_report` follows silently, so the phone buzzes once per scan: ntfy, Pushover, Gotify, Telegram, Discord and Matrix lower the priority or suppress the sound, and PagerDuty and Opsgenie fold the follow-up into the same incident. A target that filtered or failed the alert gets a normal report.
+
 Every message carries the title, the summary (source/origin, tool, equivalent command,
 exposed ports, actions taken) and, for scans, the nmap-style reconstruction, truncated to
 each platform's limit. Delivery is asynchronous with three attempts. Text the remote side
@@ -758,7 +761,7 @@ platform. Redirects are followed only within the target's host (and from `http` 
 
 | Kind | Severity | Sent by default |
 |---|---|---|
-| `scan_alert` – scan detected, partial view | medium; high with `-O`/`-sV`/NSE | yes (`notify.scan_progress`) |
+| `scan_alert` – scan detected: short heads-up (source, ban) | medium; high with `-O`/`-sV`/NSE | yes (`notify.scan_progress`) |
 | `scan_report` – full reconstruction when the scan ends | same | yes |
 | `ssh_login` | medium; high for root; critical after a brute force or a scan from the same address | yes (`ssh.notify_logins`) |
 | `ssh_bruteforce` | high | yes |

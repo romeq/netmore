@@ -38,7 +38,11 @@ func (p *Pushover) Send(ctx context.Context, m Message) error {
 	}
 	// Pushover allows 1024 characters; a byte limit is never more than that.
 	form.Set("message", compose(text, m.Details, 1024, ""))
-	form.Set("priority", pushoverPriority(m.Severity))
+	prio := pushoverPriority(m.Severity)
+	if m.Quiet {
+		prio = "-1"
+	}
+	form.Set("priority", prio)
 	if m.Details != "" {
 		form.Set("monospace", "1")
 	}

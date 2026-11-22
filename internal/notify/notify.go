@@ -25,6 +25,8 @@ type Message struct {
 	Severity event.Severity
 	Kind     event.Kind
 	Event    *event.Event
+	// Quiet asks the notifier to deliver without alerting, where it can.
+	Quiet bool
 }
 
 type Notifier interface {
@@ -211,10 +213,16 @@ type Dispatcher struct {
 	queue    chan *event.Event
 	mu       sync.Mutex
 	last     map[string]time.Time
+	// alerted records the routes that delivered a scan_alert, so its report
+	// goes out quietly. Only deliver, on the Run goroutine, touches it.
+	alerted map[string]time.Time
 }
 
+// retryWaits are the waits before each delivery attempt; tests shorten it.
+var retryWaits = []time.Duration{0, 2 * time.Second, 10 * time.Second}
+
 func NewDispatcher(routes []Route, cooldown time.Duration, log *slog.Logger) *Dispatcher {
-	return &Dispatcher{routes: routes, cooldown: cooldown, log: log, queue: make(chan *event.Event, 256), last: map[string]time.Time{}}
+	return &Dispatcher{routes: routes, cooldown: cooldown, log: log, queue: make(chan *event.Event, 256), last: map[string]time.Time{}, alerted: map[string]time.Time{}}
 }
 
 func (d *Dispatcher) Routes() []Route { return d.routes }
@@ -279,13 +287,21 @@ func (d *Dispatcher) drain() {
 }
 
 func (d *Dispatcher) deliver(ctx context.Context, e *event.Event) {
-	for _, r := range d.routes {
+	for i, r := range d.routes {
 		if !r.accepts(e) {
 			continue
 		}
 		m := r.message(e)
+		key := ""
+		if e.Scan != nil && e.Scan.ID != "" {
+			key = strconv.Itoa(i) + "|" + e.Scan.ID
+		}
+		if key != "" && e.Kind == event.ScanReport {
+			_, m.Quiet = d.alerted[key]
+			delete(d.alerted, key)
+		}
 		var err error
-		for attempt, wait := range []time.Duration{0, 2 * time.Second, 10 * time.Second} {
+		for attempt, wait := range retryWaits {
 			if wait > 0 {
 				select {
 				case <-ctx.Done():
@@ -303,8 +319,23 @@ func (d *Dispatcher) deliver(ctx context.Context, e *event.Event) {
 		}
 		if err != nil {
 			d.log.Error("notification failed", "notifier", r.Notifier.Name(), "kind", e.Kind, "err", err)
+		} else if key != "" && e.Kind == event.ScanAlert {
+			d.markAlerted(key)
 		}
 	}
+}
+
+// markAlerted bounds the map, since sources can be spoofed and a scan whose
+// report never comes would otherwise leave its key behind.
+func (d *Dispatcher) markAlerted(key string) {
+	if len(d.alerted) > 10000 {
+		for k, t := range d.alerted {
+			if time.Since(t) > 2*time.Hour {
+				delete(d.alerted, k)
+			}
+		}
+	}
+	d.alerted[key] = time.Now()
 }
 
 // SendNow delivers e synchronously to every route and returns per-route

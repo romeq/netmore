@@ -3,16 +3,19 @@ package notify
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/romeq/netmore/internal/event"
+	"github.com/romeq/netmore/internal/scan"
 )
 
 type capture struct {
@@ -318,5 +321,85 @@ func TestDeliverCompactPerRoute(t *testing.T) {
 	}
 	if m := full.sent[0]; !strings.Contains(m.Body, "Tool: nmap") || m.Details == "" {
 		t.Errorf("full route got %+v", m)
+	}
+}
+
+func progressEvent(kind event.Kind, sev event.Severity, source, id string) *event.Event {
+	return &event.Event{Kind: kind, Severity: sev, Source: source, Title: "scan", Scan: &scan.Report{ID: id}}
+}
+
+func quietLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+
+func TestReportAfterAlertIsQuiet(t *testing.T) {
+	a, b := &fake{}, &fake{}
+	d := NewDispatcher([]Route{{Notifier: a, MinSeverity: event.Medium}, {Notifier: b, MinSeverity: event.High}}, 0, quietLog())
+	ctx := context.Background()
+	d.deliver(ctx, progressEvent(event.ScanAlert, event.Medium, "198.51.100.23", "s1"))
+	d.deliver(ctx, progressEvent(event.ScanReport, event.High, "198.51.100.23", "s1"))
+	d.deliver(ctx, progressEvent(event.ScanReport, event.High, "198.51.100.24", "s2"))
+	if len(a.sent) != 3 || len(b.sent) != 2 {
+		t.Fatalf("sent a=%d b=%d, want 3 and 2", len(a.sent), len(b.sent))
+	}
+	if a.sent[0].Quiet {
+		t.Error("the alert itself was quiet")
+	}
+	if !a.sent[1].Quiet {
+		t.Error("report after a delivered alert was not quiet")
+	}
+	if a.sent[2].Quiet {
+		t.Error("report of another scan was quiet")
+	}
+	if b.sent[0].Quiet || b.sent[1].Quiet {
+		t.Error("route that filtered the alert got a quiet report")
+	}
+}
+
+func TestQuietIsConsumedByTheReport(t *testing.T) {
+	f := &fake{}
+	d := NewDispatcher([]Route{{Notifier: f}}, 0, quietLog())
+	ctx := context.Background()
+	d.deliver(ctx, progressEvent(event.ScanAlert, event.Medium, "198.51.100.23", "s1"))
+	d.deliver(ctx, progressEvent(event.ScanReport, event.Medium, "198.51.100.23", "s1"))
+	d.deliver(ctx, progressEvent(event.ScanReport, event.Medium, "198.51.100.23", "s1"))
+	if !f.sent[1].Quiet || f.sent[2].Quiet {
+		t.Errorf("quiet flags %v %v, want true false", f.sent[1].Quiet, f.sent[2].Quiet)
+	}
+	if len(d.alerted) != 0 {
+		t.Errorf("alerted holds %d entries after the report", len(d.alerted))
+	}
+}
+
+type failAlerts struct{ fake }
+
+func (f *failAlerts) Send(ctx context.Context, m Message) error {
+	if m.Kind == event.ScanAlert {
+		return errors.New("down")
+	}
+	return f.fake.Send(ctx, m)
+}
+
+func TestFailedAlertLeavesReportLoud(t *testing.T) {
+	prev := retryWaits
+	retryWaits = []time.Duration{0}
+	t.Cleanup(func() { retryWaits = prev })
+	f := &failAlerts{}
+	d := NewDispatcher([]Route{{Notifier: f}}, 0, quietLog())
+	ctx := context.Background()
+	d.deliver(ctx, progressEvent(event.ScanAlert, event.Medium, "198.51.100.23", "s1"))
+	d.deliver(ctx, progressEvent(event.ScanReport, event.Medium, "198.51.100.23", "s1"))
+	if len(f.sent) != 1 || f.sent[0].Quiet {
+		t.Errorf("sent %+v, want one loud report", f.sent)
+	}
+}
+
+func TestAlertedIsBounded(t *testing.T) {
+	d := NewDispatcher([]Route{{Notifier: &fake{}}}, 0, quietLog())
+	old := time.Now().Add(-3 * time.Hour)
+	for i := range 10001 {
+		d.alerted[strconv.Itoa(i)] = old
+	}
+	d.deliver(context.Background(), progressEvent(event.ScanAlert, event.Medium, "198.51.100.23", "s1"))
+	if len(d.alerted) != 1 {
+		t.Errorf("alerted has %d entries, want 1", len(d.alerted))
 	}
 }

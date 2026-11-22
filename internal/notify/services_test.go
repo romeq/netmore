@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -476,4 +477,55 @@ func TestRedirectsKeepSecretsOnTheHost(t *testing.T) {
 	if len(upgraded) != 1 || upgraded[0].Header.Get("Referer") != "" || upgraded[0].Header.Get("X-Gotify-Key") != "g" {
 		t.Errorf("upgraded request %+v", upgraded)
 	}
+}
+
+func TestQuietDelivery(t *testing.T) {
+	for _, quiet := range []bool{true, false} {
+		m := Message{Title: "t", Body: "b", Severity: event.High, Quiet: quiet}
+		var c capture
+		srv := c.server(t)
+		for _, cfg := range []TargetConfig{
+			{Type: "ntfy", URL: srv.URL, Topic: "x"},
+			{Type: "pushover", URL: srv.URL, Token: "app", UserKey: "usr"},
+			{Type: "gotify", URL: srv.URL, Token: "gt"},
+			{Type: "telegram", URL: srv.URL, Token: "123:abc", ChatID: "9"},
+			{Type: "discord", URL: srv.URL + "/hook"},
+			{Type: "matrix", URL: srv.URL, Token: "syt", Room: "!r:example.org"},
+		} {
+			if err := build(t, cfg).Send(context.Background(), m); err != nil {
+				t.Fatalf("%s: %v", cfg.Type, err)
+			}
+		}
+		prio := map[bool][3]string{true: {"2", "-1", "2"}, false: {"4", "0", "6"}}[quiet]
+		if got := c.reqs[0].Header.Get("Priority"); got != prio[0] {
+			t.Errorf("quiet=%v ntfy priority %q, want %q", quiet, got, prio[0])
+		}
+		if got := formBody(t, c.body[1]).Get("priority"); got != prio[1] {
+			t.Errorf("quiet=%v pushover priority %q, want %q", quiet, got, prio[1])
+		}
+		if got := jsonBody(t, c.body[2])["priority"]; got != float64(atoi(prio[2])) {
+			t.Errorf("quiet=%v gotify priority %v, want %s", quiet, got, prio[2])
+		}
+		tg, dc, mx := jsonBody(t, c.body[3]), jsonBody(t, c.body[4]), jsonBody(t, c.body[5])
+		if quiet {
+			if tg["disable_notification"] != true || dc["flags"] != float64(4096) || mx["msgtype"] != "m.notice" {
+				t.Errorf("quiet: telegram %v discord %v matrix %v", tg["disable_notification"], dc["flags"], mx["msgtype"])
+			}
+			continue
+		}
+		if _, ok := tg["disable_notification"]; ok {
+			t.Error("loud telegram has disable_notification")
+		}
+		if _, ok := dc["flags"]; ok {
+			t.Error("loud discord has flags")
+		}
+		if mx["msgtype"] != "m.text" {
+			t.Errorf("loud matrix msgtype %v", mx["msgtype"])
+		}
+	}
+}
+
+func atoi(s string) int {
+	n, _ := strconv.Atoi(s)
+	return n
 }
