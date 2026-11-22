@@ -59,7 +59,7 @@ func sample() *event.Event {
 func TestNtfy(t *testing.T) {
 	var c capture
 	srv := c.server(t)
-	r, err := Build(TargetConfig{URL: srv.URL, Topic: "alerts", Token: "tk_test"}, event.Medium)
+	r, err := Build(TargetConfig{URL: srv.URL, Topic: "alerts", Token: "tk_test"}, event.Medium, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestNtfy(t *testing.T) {
 func TestWebhookCarriesEvent(t *testing.T) {
 	var c capture
 	srv := c.server(t)
-	r, _ := Build(TargetConfig{Type: "webhook", URL: srv.URL, Headers: map[string]string{"X-Key": "k"}}, event.Info)
+	r, _ := Build(TargetConfig{Type: "webhook", URL: srv.URL, Headers: map[string]string{"X-Key": "k"}}, event.Info, false)
 	if err := r.Notifier.Send(context.Background(), MessageOf(sample())); err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestChatPlatformsRespectLimits(t *testing.T) {
 		{Type: "telegram", URL: srv.URL, Token: "123:abc", ChatID: "42"},
 		{Type: "gotify", URL: srv.URL, Token: "gt"},
 	} {
-		r, err := Build(tc, event.Info)
+		r, err := Build(tc, event.Info, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -177,7 +177,7 @@ func TestDispatcherFiltersAndCooldown(t *testing.T) {
 
 func TestBuildErrors(t *testing.T) {
 	for _, c := range []TargetConfig{{}, {Type: "telegram", Token: "x"}, {Type: "nope"}, {Topic: "t", MinSeverity: "loud"}} {
-		if _, err := Build(c, event.Info); err == nil {
+		if _, err := Build(c, event.Info, false); err == nil {
 			t.Errorf("expected error for %+v", c)
 		}
 	}
@@ -238,5 +238,70 @@ func TestScannerEventsShareIncident(t *testing.T) {
 		if got := key(k); got != want {
 			t.Errorf("%s incident key = %q, want %q", k, got, want)
 		}
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func TestBuildCompact(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  *bool
+		def  bool
+		want bool
+	}{
+		{"default on", nil, true, true},
+		{"default off", nil, false, false},
+		{"target off", ptr(false), true, false},
+		{"target on", ptr(true), false, true},
+	} {
+		r, err := Build(TargetConfig{Topic: "t", Compact: tc.set}, event.Info, tc.def)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Compact != tc.want {
+			t.Errorf("%s: Compact = %v, want %v", tc.name, r.Compact, tc.want)
+		}
+	}
+}
+
+func TestDispatcherCompactPerRoute(t *testing.T) {
+	short, full := &fake{}, &fake{}
+	d := NewDispatcher([]Route{{Notifier: short, Compact: true}, {Notifier: full}}, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if got := d.SendNow(context.Background(), sample()); len(got) != 1 {
+		t.Fatalf("SendNow = %v", got)
+	}
+	if len(short.sent) != 1 || len(full.sent) != 1 {
+		t.Fatalf("sent short=%d full=%d", len(short.sent), len(full.sent))
+	}
+	if m := short.sent[0]; m.Body != "banned via fail2ban jail netmore" || m.Details != "" {
+		t.Errorf("compact route got %+v", m)
+	}
+	if m := full.sent[0]; !strings.Contains(m.Body, "Tool: nmap") || m.Details == "" {
+		t.Errorf("full route got %+v", m)
+	}
+}
+
+func TestWebhookCompactKeepsEvent(t *testing.T) {
+	var c capture
+	srv := c.server(t)
+	r, err := Build(TargetConfig{Type: "webhook", URL: srv.URL}, event.Info, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := NewDispatcher([]Route{r}, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	d.SendNow(context.Background(), sample())
+	var got map[string]any
+	if err := json.Unmarshal([]byte(c.body[0]), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["message"] != "banned via fail2ban jail netmore" {
+		t.Errorf("message = %v", got["message"])
+	}
+	if _, ok := got["details"]; ok {
+		t.Errorf("details present: %v", got)
+	}
+	if ev, _ := got["event"].(map[string]any); ev["source"] != "198.51.100.23" {
+		t.Errorf("event = %v", got["event"])
 	}
 }

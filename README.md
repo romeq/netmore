@@ -677,6 +677,7 @@ The most important settings:
 | `ssh.source` | auto | `auto` (existing files, else journald), `file`, `journald` |
 | `notify.min_severity` | medium | lower-severity events are stored, not sent |
 | `notify.cooldown` | 10m | one notification per (kind, source) per cooldown; logins always sent |
+| `notify.compact` | false | title and one line per notification, no reconstruction; `compact` on a target overrides it |
 | `ban.on`, `ban.min_severity` | scan and brute-force events, medium | which events ban their source (`scan_return` bans when a scanner comes back) |
 | `fail2ban.enabled` | false | ban through fail2ban |
 | `crowdsec.enabled` | false | ban through a CrowdSec LAPI |
@@ -738,6 +739,13 @@ notify:
 Aliases: `smtp` = `email`, `msteams` = `teams`, `rocket.chat` = `rocketchat`, `google_chat` /
 `gchat` = `googlechat`, `exec` = `command`. `url` also overrides the API endpoint of the
 hosted services (Pushover, Pushbullet, Telegram, PagerDuty, Opsgenie), e.g. for a proxy.
+
+With `notify.compact` (or `compact: true` on a target) a message is the title and at most
+one line: SSH logins and verdicts get the title only, scan reports the targeted ports, the
+open ports and the ban result, brute force the users tried and the ban result, other events
+the title and the ban result, and setup warnings the problems without the fixes. There is no
+reconstruction. A title-only message on ntfy shows the topic's display name above it (set one
+in the ntfy app). `webhook` and `command` keep the full `event` JSON.
 
 Every message carries the title, the summary (source/origin, tool, equivalent command,
 exposed ports, actions taken) and, for scans, the nmap-style reconstruction, truncated to

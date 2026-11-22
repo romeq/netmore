@@ -43,6 +43,7 @@ type TargetConfig struct {
 	Username    string            `yaml:"username"`
 	Password    string            `yaml:"password"`
 	Markdown    *bool             `yaml:"markdown"`
+	Compact     *bool             `yaml:"compact"`
 	Click       string            `yaml:"click"`
 	Headers     map[string]string `yaml:"headers"`
 	ChatID      string            `yaml:"chat_id"`
@@ -74,6 +75,14 @@ type Route struct {
 	Notifier    Notifier
 	MinSeverity event.Severity
 	Kinds       map[event.Kind]bool
+	Compact     bool
+}
+
+func (r Route) message(e *event.Event) Message {
+	if r.Compact {
+		return CompactMessageOf(e)
+	}
+	return MessageOf(e)
 }
 
 func (r Route) accepts(e *event.Event) bool {
@@ -151,8 +160,9 @@ func Types() []string {
 }
 
 // Build creates a notifier from its config. defaultMin applies when the
-// target does not set min_severity.
-func Build(c TargetConfig, defaultMin event.Severity) (Route, error) {
+// target does not set min_severity, and defaultCompact when it does not set
+// compact.
+func Build(c TargetConfig, defaultMin event.Severity, defaultCompact bool) (Route, error) {
 	typ := strings.ToLower(strings.TrimSpace(c.Type))
 	if typ == "" {
 		typ = "ntfy"
@@ -172,7 +182,10 @@ func Build(c TargetConfig, defaultMin event.Severity) (Route, error) {
 	if err != nil {
 		return Route{}, fmt.Errorf("%s: %w", typ, err)
 	}
-	r := Route{Notifier: n, MinSeverity: defaultMin}
+	r := Route{Notifier: n, MinSeverity: defaultMin, Compact: defaultCompact}
+	if c.Compact != nil {
+		r.Compact = *c.Compact
+	}
 	if c.MinSeverity != "" {
 		s, err := event.ParseSeverity(c.MinSeverity)
 		if err != nil {
@@ -266,11 +279,11 @@ func (d *Dispatcher) drain() {
 }
 
 func (d *Dispatcher) deliver(ctx context.Context, e *event.Event) {
-	m := MessageOf(e)
 	for _, r := range d.routes {
 		if !r.accepts(e) {
 			continue
 		}
+		m := r.message(e)
 		var err error
 		for attempt, wait := range []time.Duration{0, 2 * time.Second, 10 * time.Second} {
 			if wait > 0 {
@@ -298,10 +311,9 @@ func (d *Dispatcher) deliver(ctx context.Context, e *event.Event) {
 // errors; used by `netmore test-notify`.
 func (d *Dispatcher) SendNow(ctx context.Context, e *event.Event) map[string]error {
 	out := map[string]error{}
-	m := MessageOf(e)
 	for _, r := range d.routes {
 		if r.accepts(e) {
-			out[r.Notifier.Name()] = r.Notifier.Send(ctx, m)
+			out[r.Notifier.Name()] = r.Notifier.Send(ctx, r.message(e))
 		}
 	}
 	return out

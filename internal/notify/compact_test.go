@@ -112,7 +112,7 @@ func TestEmptyBodyUsesTitleAsMessage(t *testing.T) {
 		t.Helper()
 		var cp capture
 		c.URL = cp.server(t).URL
-		r, err := Build(c, event.Info)
+		r, err := Build(c, event.Info, false)
 		if err != nil {
 			t.Fatal(err)
 		}

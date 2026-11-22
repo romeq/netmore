@@ -120,6 +120,7 @@ type Notify struct {
 	MinSeverity  string                `yaml:"min_severity"`
 	Cooldown     time.Duration         `yaml:"cooldown"`
 	ScanProgress bool                  `yaml:"scan_progress"`
+	Compact      bool                  `yaml:"compact"`
 	Targets      []notify.TargetConfig `yaml:"targets"`
 }
 
@@ -281,7 +282,7 @@ func (c *Config) Validate() error {
 		errs = append(errs, errors.New("doctor.interval must be at least 1m"))
 	}
 	for i, t := range c.Notify.Targets {
-		if _, err := notify.Build(t, event.Info); err != nil {
+		if _, err := notify.Build(t, event.Info, c.Notify.Compact); err != nil {
 			errs = append(errs, fmt.Errorf("notify.targets[%d]: %w", i, err))
 		}
 		for _, k := range t.Kinds {

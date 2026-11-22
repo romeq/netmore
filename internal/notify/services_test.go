@@ -26,7 +26,7 @@ func serveWith(t *testing.T, h http.HandlerFunc) string {
 
 func build(t *testing.T, c TargetConfig) Notifier {
 	t.Helper()
-	r, err := Build(c, event.Info)
+	r, err := Build(c, event.Info, false)
 	if err != nil {
 		t.Fatalf("%s: %v", c.Type, err)
 	}
@@ -360,19 +360,19 @@ func TestBuildNewTypes(t *testing.T) {
 		{Type: "command"},
 	}
 	for _, c := range bad {
-		if _, err := Build(c, event.Info); err == nil {
+		if _, err := Build(c, event.Info, false); err == nil {
 			t.Errorf("expected error for %+v", c)
 		} else if !strings.HasPrefix(err.Error(), c.Type+": ") {
 			t.Errorf("error %q does not name the type", err)
 		}
 	}
-	_, err := Build(TargetConfig{Type: "carrier-pigeon"}, event.Info)
+	_, err := Build(TargetConfig{Type: "carrier-pigeon"}, event.Info, false)
 	if err == nil || !strings.Contains(err.Error(), "pushover") {
 		t.Errorf("unknown-type error should list the valid types: %v", err)
 	}
 	for alias, want := range map[string]string{"MSTeams": "teams", "rocket.chat": "rocketchat", "google_chat": "googlechat", "smtp": "email", "exec": "command"} {
 		c := TargetConfig{Type: alias, URL: "http://x", SMTPHost: "h", From: "f", To: []string{"t"}, Command: []string{"true"}}
-		if r, err := Build(c, event.Info); err != nil || r.Notifier.Name() != want {
+		if r, err := Build(c, event.Info, false); err != nil || r.Notifier.Name() != want {
 			t.Errorf("%s: %v (name %v)", alias, err, r.Notifier)
 		}
 	}

@@ -232,3 +232,21 @@ func TestFollowupValidation(t *testing.T) {
 		t.Errorf("ban.on [scan_return]: %v", err)
 	}
 }
+
+func TestLoadCompact(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "netmore.yaml")
+	y := "notify:\n  compact: true\n  targets:\n    - {topic: a}\n    - {topic: b, compact: false}\n"
+	if err := os.WriteFile(path, []byte(y), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Notify.Compact || c.Notify.Targets[0].Compact != nil {
+		t.Errorf("global=%v first=%v", c.Notify.Compact, c.Notify.Targets[0].Compact)
+	}
+	if got := c.Notify.Targets[1].Compact; got == nil || *got {
+		t.Errorf("second target compact = %v, want false", got)
+	}
+}

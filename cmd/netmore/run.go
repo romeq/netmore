@@ -111,7 +111,7 @@ func buildRoutes(cfg *config.Config) ([]notify.Route, error) {
 	min, _ := event.ParseSeverity(cfg.Notify.MinSeverity)
 	var routes []notify.Route
 	for i, t := range cfg.Notify.Targets {
-		r, err := notify.Build(t, min)
+		r, err := notify.Build(t, min, cfg.Notify.Compact)
 		if err != nil {
 			return nil, fmt.Errorf("notify.targets[%d]: %w", i, err)
 		}

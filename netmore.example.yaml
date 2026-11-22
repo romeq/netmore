@@ -81,6 +81,8 @@ notify:
   cooldown: 10m
   # Send an alert as soon as a scan is detected, before its final report.
   scan_progress: true
+  # Title plus one line of facts; no reconstruction. A target can set its own compact.
+  compact: false
   targets:
     # ntfy is the default type; url defaults to https://ntfy.sh.
     # If no targets are listed, NETMORE_NTFY_TOPIC (and optionally
@@ -90,6 +92,7 @@ notify:
       # url: https://ntfy.example.com
       # token: ${NTFY_TOKEN}          # or username/password
       # markdown: true                # code-block the nmap output
+      # compact: true
       # min_severity: medium
       # kinds: [scan_alert, scan_report, ssh_login, ssh_bruteforce]
 
