@@ -53,21 +53,40 @@ func compactBody(e *event.Event) string {
 }
 
 func openPorts(r *scan.Report) string {
-	var open []string
-	for _, t := range r.Targets {
-		for _, p := range t.Ports {
-			if p.State == "open" {
-				open = append(open, strings.TrimSpace(fmt.Sprintf("%d/%s %s", p.Port, p.Proto, p.Service)))
-			}
-		}
+	// FIN, NULL, Xmas and UDP scans never see a port open.
+	label, ports := "open", portsIn(r, "open")
+	if len(ports) == 0 {
+		label, ports = "open|filtered", portsIn(r, "open|filtered")
 	}
-	if len(open) == 0 {
+	if len(ports) == 0 {
 		return "nothing open"
 	}
-	shown := open[:min(len(open), compactOpenPorts)]
-	out := "open: " + strings.Join(shown, ", ")
-	if more := len(open) - len(shown); more > 0 {
+	shown := ports[:min(len(ports), compactOpenPorts)]
+	out := label + ": " + strings.Join(shown, ", ")
+	if more := len(ports) - len(shown); more > 0 {
 		out += fmt.Sprintf(", +%d more", more)
+	}
+	return out
+}
+
+// portsIn lists each port and protocol once, though a host scanned on two
+// addresses reports it twice.
+func portsIn(r *scan.Report, state string) []string {
+	type key struct {
+		port  uint16
+		proto string
+	}
+	seen := map[key]bool{}
+	var out []string
+	for _, t := range r.Targets {
+		for _, p := range t.Ports {
+			k := key{p.Port, p.Proto}
+			if p.State != state || seen[k] {
+				continue
+			}
+			seen[k] = true
+			out = append(out, strings.TrimSpace(fmt.Sprintf("%d/%s %s", p.Port, p.Proto, p.Service)))
+		}
 	}
 	return out
 }

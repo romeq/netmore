@@ -25,6 +25,14 @@ func scanEvent(ports string, results ...scan.PortResult) *event.Event {
 	}
 }
 
+func TestCompactDeduplicatesAcrossTargets(t *testing.T) {
+	e := scanEvent("22")
+	e.Scan.Targets = []scan.TargetReport{{Ports: []scan.PortResult{openPort(22, "ssh", "")}}, {Ports: []scan.PortResult{openPort(22, "ssh", "")}}}
+	if got, want := CompactMessageOf(e).Body, "Ports: 22 · open: 22/tcp ssh"; got != want {
+		t.Errorf("body = %q, want %q", got, want)
+	}
+}
+
 func TestCompactMessages(t *testing.T) {
 	seven := []scan.PortResult{
 		openPort(21, "ftp", ""), openPort(22, "ssh", "OpenSSH 9.2"), openPort(25, "smtp", ""),
@@ -46,6 +54,18 @@ func TestCompactMessages(t *testing.T) {
 		{"report many open", scanEvent("top 1000", seven...),
 			"Ports: top 1000 · open: 21/tcp ftp, 22/tcp ssh, 25/tcp smtp, 80/tcp http, 110/tcp pop3, +2 more"},
 		{"report nothing open", scanEvent("1-200"), "Ports: 1-200 · nothing open"},
+		{"report open|filtered", scanEvent("1-200",
+			scan.PortResult{Port: 22, Proto: "tcp", State: "open|filtered", Service: "ssh"},
+			scan.PortResult{Port: 80, Proto: "tcp", State: "open|filtered", Service: "http"}),
+			"Ports: 1-200 · open|filtered: 22/tcp ssh, 80/tcp http"},
+		{"report open|filtered many", scanEvent("1-200",
+			scan.PortResult{Port: 1, Proto: "udp", State: "open|filtered"}, scan.PortResult{Port: 2, Proto: "udp", State: "open|filtered"},
+			scan.PortResult{Port: 3, Proto: "udp", State: "open|filtered"}, scan.PortResult{Port: 4, Proto: "udp", State: "open|filtered"},
+			scan.PortResult{Port: 5, Proto: "udp", State: "open|filtered"}, scan.PortResult{Port: 6, Proto: "udp", State: "open|filtered"}),
+			"Ports: 1-200 · open|filtered: 1/udp, 2/udp, 3/udp, 4/udp, 5/udp, +1 more"},
+		{"report open wins over open|filtered", scanEvent("1-200", openPort(22, "ssh", ""),
+			scan.PortResult{Port: 80, Proto: "tcp", State: "open|filtered", Service: "http"}),
+			"Ports: 1-200 · open: 22/tcp ssh"},
 		{"report no ports probed", scanEvent(""), ""},
 		{"report without scan", of(event.ScanReport, "", "banned via crowdsec"), "banned via crowdsec"},
 		{"bruteforce", withActions(&event.Event{
