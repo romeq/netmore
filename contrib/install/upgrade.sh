@@ -144,8 +144,9 @@ has_target() { grep -q "^$1:" Makefile; }
 mode=$(stat -c %a "$statedir" 2>/dev/null || stat -f %Lp "$statedir")
 uid=$(stat -c %u "$statedir" 2>/dev/null || stat -f %u "$statedir")
 case $mode in *[2367]? | *[2367]) uid=writable ;; esac
-[ ! -L "$statedir" ] && [ "$uid" = "$(id -u)" ] ||
+if [ -L "$statedir" ] || [ "$uid" != "$(id -u)" ]; then
 	die "$statedir must be a directory that only $(id -un) can write to"
+fi
 
 # One upgrade at a time.
 if command -v flock >/dev/null; then
