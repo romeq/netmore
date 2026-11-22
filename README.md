@@ -732,8 +732,8 @@ notify:
 | `rocketchat` | `url` | incoming webhook; optional `channel` override |
 | `googlechat` | `url` | space webhook (the full URL including `key` and `token`) |
 | `zulip` | `url`, `username` (bot email), `token` (API key), `channel` or `to` | channel message under `topic` (default `netmore`), or a direct message to the `to` addresses |
-| `pagerduty` | `routing_key` | Events API v2; severity critical/error/warning/info; one `dedup_key` per (host, scan, source), so a scan's alert and report land in one incident |
-| `opsgenie` | `token` (API key) | priority P1–P5 from severity, same grouping via `alias`; `url: https://api.eu.opsgenie.com` for the EU region |
+| `pagerduty` | `routing_key` | Events API v2; severity critical/error/warning/info; one `dedup_key` per (host, scan, source), so a scan's alert and report land in one incident; the in-progress alert carries the full summary and the partial reconstruction, and the report joins the same incident |
+| `opsgenie` | `token` (API key) | priority P1–P5 from severity, same grouping via `alias`: the in-progress alert carries the full summary and the partial reconstruction, and the report joins the same incident; `url: https://api.eu.opsgenie.com` for the EU region |
 | `apprise` | `url`, and `key` or `urls` | an [Apprise API](https://github.com/caronc/apprise-api) server, which reaches 100+ further services; `key` uses its stored configuration, `urls` is stateless; optional `tag`, `markdown: true` |
 | `command` | `command` | runs a program (no shell) with the `webhook` JSON on stdin and `NETMORE_TITLE`, `NETMORE_MESSAGE`, `NETMORE_DETAILS`, `NETMORE_SEVERITY`, `NETMORE_KIND`, `NETMORE_SOURCE`, `NETMORE_HOST`, `NETMORE_EVENT_ID` in the environment; a non-zero exit is a failed delivery |
 
@@ -748,20 +748,25 @@ the title and the ban result, and setup warnings the problems without the fixes.
 reconstruction. A title-only message on ntfy shows the topic's display name above it (set one
 in the ntfy app). `webhook` and `command` keep the full `event` JSON.
 
-When a target delivered a scan's `scan_alert`, its `scan_report` follows silently, so the phone buzzes once per scan: ntfy, Pushover, Gotify, Telegram, Discord and Matrix lower the priority or suppress the sound, and PagerDuty and Opsgenie fold the follow-up into the same incident. A target that filtered or failed the alert gets a normal report.
+When a target delivered a scan's `scan_alert`, its `scan_report` follows silently, so the
+phone buzzes once per scan: ntfy, Pushover, Gotify, Telegram, Discord and Matrix lower the
+priority or suppress the sound, and PagerDuty and Opsgenie fold the follow-up into the same
+incident. A target that filtered or failed the alert gets a normal report.
 
-Every message carries the title, the summary (source/origin, tool, equivalent command,
-exposed ports, actions taken) and, for scans, the nmap-style reconstruction, truncated to
-each platform's limit. Delivery is asynchronous with three attempts. Text the remote side
-chose (user names, requests) cannot mention a channel: mention syntax is neutralised per
-platform. Redirects are followed only within the target's host (and from `http` to
+Without `compact`, a message carries the title, the summary (source/origin, tool,
+equivalent command, exposed ports, actions taken) and, for scans, the nmap-style
+reconstruction, truncated to each platform's limit. A scan's in-progress alert is the
+exception: it carries only the source and the ban result, except on PagerDuty and
+Opsgenie, whose incident keeps the first event's body and so gets the full alert. Delivery is asynchronous with three attempts. Text the remote
+side chose (user names, requests) cannot mention a channel: mention syntax is neutralised
+per platform. Redirects are followed only within the target's host (and from `http` to
 `https` there), since the request carries the target's token in its URL, headers or body.
 
 ### Events and severities
 
 | Kind | Severity | Sent by default |
 |---|---|---|
-| `scan_alert` – scan detected: short heads-up (source, ban) | medium; high with `-O`/`-sV`/NSE | yes (`notify.scan_progress`) |
+| `scan_alert` – scan detected: short heads-up (source, ban; the full summary on PagerDuty and Opsgenie) | medium; high with `-O`/`-sV`/NSE | yes (`notify.scan_progress`) |
 | `scan_report` – full reconstruction when the scan ends | same | yes |
 | `ssh_login` | medium; high for root; critical after a brute force or a scan from the same address | yes (`ssh.notify_logins`) |
 | `ssh_bruteforce` | high | yes |
