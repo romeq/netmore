@@ -625,3 +625,23 @@ func TestUnitShadowed(t *testing.T) {
 	f.file("/usr/local/lib/systemd/system/netmore.service", "[Service]\n")
 	expect(t, f.run(), "systemd.unit-shadowed")
 }
+
+func TestUpgradeFailed(t *testing.T) {
+	f := newFixture(t)
+	f.cfg.SSH.Enabled, f.cfg.Capture.Enabled = false, false
+	expect(t, f.run())
+	f.file("/var/lib/netmore/upgrade.state", "failed=abc1234def5678abc1234def5678abc1234def56\n"+
+		"reason=abc1234def56 rejects /etc/netmore/netmore.yaml (netmore check-config)\n"+
+		"time=2026-11-19T04:12:00Z\nretry=sudo netmore-upgrade main\n")
+	fs := f.run()
+	expect(t, fs, "upgrade.failed")
+	got := find(fs, "upgrade.failed")
+	for _, want := range []string{"abc1234def56", "rejects /etc/netmore/netmore.yaml", "2026-11-19"} {
+		if !strings.Contains(got.Message, want) {
+			t.Errorf("message %q lacks %q", got.Message, want)
+		}
+	}
+	if !strings.Contains(got.Fix, "sudo netmore-upgrade main") || !strings.Contains(got.Fix, "journalctl -u netmore-upgrade") {
+		t.Errorf("fix %q lacks the retry command or the journal", got.Fix)
+	}
+}

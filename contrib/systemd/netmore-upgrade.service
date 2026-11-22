@@ -1,0 +1,20 @@
+[Unit]
+Description=Upgrade NetMore from its git checkout
+Documentation=file:/usr/local/share/doc/netmore/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Follows the branch the checkout is on, or stays on the commit it is pinned
+# to; a version that fails is rolled back and reported by netmore doctor.
+# Not sandboxed: it installs files under the prefix and /etc and restarts
+# netmore.service.
+Type=oneshot
+ExecStart=/usr/local/bin/netmore-upgrade
+# Building needs Go (the official tarball unpacks to /usr/local/go) and a
+# home for its caches.
+Environment=PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=HOME=/root
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=30min

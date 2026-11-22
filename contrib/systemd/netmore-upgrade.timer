@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily NetMore upgrade from its git checkout
+Documentation=file:/usr/local/share/doc/netmore/README.md
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=4h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

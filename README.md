@@ -131,20 +131,23 @@ compiler and libpcap headers (`apt install build-essential libpcap-dev`,
 `dnf install gcc libpcap-devel`, `apk add gcc musl-dev libpcap-dev`). The binary needs
 `libpcap` at runtime. Offline analysis of pcap files does not use libpcap.
 
+Install from a clone that stays where it is; upgrades run from it (see
+[Upgrading](#upgrading)):
+
 ```bash
-make build
+sudo git clone https://github.com/romeq/netmore /srv/netmore && cd /srv/netmore
 ```
 
 ```bash
 sudo make install
 ```
 
-`make install` puts the binary in `/usr/local/bin`, the example config in
-`/etc/netmore/netmore.yaml` (if none exists), the systemd unit and a tmpfiles.d entry in
-`/usr/local/lib/systemd/system` and `/usr/local/lib/tmpfiles.d` (vendor locations, so
-your own changes live in `/etc`), a logrotate config in `/etc/logrotate.d`, and the
-example files for Kubernetes, Podman and log shippers in `/usr/local/share/doc/netmore`.
-It ends by running `netmore doctor`. `PREFIX`, `BINDIR`, `SYSCONFDIR` and `DATADIR`
+`make install` puts the binary and `netmore-upgrade` in `/usr/local/bin`, the example
+config in `/etc/netmore/netmore.yaml` (if none exists), the systemd unit, the upgrade
+service and timer and a tmpfiles.d entry in `/usr/local/lib/systemd/system` and
+`/usr/local/lib/tmpfiles.d` (vendor locations, so your own changes live in `/etc`), a
+logrotate config in `/etc/logrotate.d`, and the example files for Kubernetes, Podman and
+log shippers in `/usr/local/share/doc/netmore`. It ends by running `netmore doctor`. `PREFIX`, `BINDIR`, `SYSCONFDIR` and `DATADIR`
 change the layout (paths in the installed files follow; prefixes other than `/usr` and
 `/usr/local` put systemd files under `/etc`), and `DESTDIR` stages a package root. Then
 set a notification target and start it:
@@ -185,6 +188,67 @@ the configuration, the event store, the ban log, the `netmore` user and every fi
 changed. The fail2ban integration stays until `sudo make uninstall-fail2ban`, which keeps
 it too while `/etc/fail2ban/jail.d/netmore.local` exists (removing the filter would stop
 fail2ban from loading your jail) and finishes with `fail2ban-client -t`.
+
+### Upgrading
+
+In the checkout:
+
+```bash
+sudo make upgrade
+```
+
+This brings the install to the newest commit of the branch the checkout follows (normally
+`main`). It fetches, builds the new version, has it check `/etc/netmore/netmore.yaml`
+(with the variables from `netmore.env`) and prints its `netmore doctor` findings, installs
+it with its own `make install` – plus `install-fail2ban` and `install-unprivileged` where
+those are installed, keeping your changed files as always – reloads fail2ban's `netmore`
+jail if its files changed, and restarts the service if it was running. When the newest
+commit is already installed, nothing happens. Local changes to tracked files, or local
+commits the branch's upstream does not have, stop it before anything changes. A plain
+`git pull && sudo make install` still works; `make upgrade` knows what is installed either
+way.
+
+**Going back.** `TO=` installs a specific commit or tag and pins the checkout there (it
+is left on that commit, not on a branch); upgrades then leave it alone until you name a
+branch again:
+
+```bash
+sudo make upgrade TO=4268d13
+```
+
+```bash
+sudo netmore-upgrade main
+```
+
+`netmore-upgrade [BRANCH|COMMIT|TAG]` is the same command, installed by `make install`
+with the checkout's location and the install layout filled in: use it when the checkout
+is pinned to a commit older than `make upgrade` itself. Every commit from `5c94c59` on can
+be installed (earlier versions' `make install` overwrote changed files). A version that
+does not understand your current configuration is refused by its own `check-config`
+before anything is installed.
+
+**When an upgrade fails.** A version that fails to build, is rejected by
+`check-config`, fails to install, or whose service does not start (or stops within 10
+seconds) is rolled back: the checkout and the previous version are put back and the
+service is restarted. The failure is recorded in `/var/lib/netmore/upgrade.state`;
+`netmore doctor` reports it as `upgrade.failed`, so the running service notifies you, and
+`make upgrade` without `TO=` skips that commit until a newer one appears. Naming the
+branch retries it: `sudo netmore-upgrade main`.
+
+**Unattended upgrades.** `netmore-upgrade.timer` runs `netmore-upgrade` once a day, at a
+random time in the four hours after midnight. It is off until you enable it:
+
+```bash
+sudo systemctl enable --now netmore-upgrade.timer
+```
+
+```bash
+journalctl -u netmore-upgrade
+```
+
+The upgrade service also finds Go in `/usr/local/go/bin`, where the official tarball puts
+it. Git commands run as the checkout's owner, so root never leaves files in your `.git`
+and fetches use that user's SSH keys; a checkout owned by root works the same way.
 
 ### systemd service
 
@@ -657,12 +721,20 @@ internal/sdnotify   systemd readiness, status and watchdog notifications
 contrib/            fail2ban jail, filter and action; systemd unit, drop-in, tmpfiles, sysusers;
                     logrotate; Docker config; Podman Quadlet; Kubernetes DaemonSet; log shippers;
                     install/conffile.sh (keeps locally changed files on install and upgrade),
-                    install/host.sh (systemctl, netmore doctor and other steps on the host)
+                    install/host.sh (systemctl, netmore doctor and other steps on the host),
+                    install/upgrade.sh (make upgrade and netmore-upgrade)
 ```
 
 ```bash
 make test
 ```
+
+`make test` runs the Go tests and the shell tests of the install and upgrade scripts. CI
+(`.github/workflows/ci.yml`, on pushes to `main` and on pull requests) also runs gofmt,
+`go vet`, `go test -race`, shellcheck, the Docker build, and
+`contrib/install/e2e-upgrade.sh`: a real install on the runner's systemd that is upgraded,
+rolled back, reverted to a commit older than `make upgrade`, upgraded again by the timer's
+service and uninstalled.
 
 The scan tests in `internal/scan/scan_test.go` drive the tracker with synthetic packet
 sequences shaped like nmap's; they are the quickest way to try a new detection.
