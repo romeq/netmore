@@ -167,3 +167,17 @@ func TestTermSafe(t *testing.T) {
 		}
 	}
 }
+
+func TestShowTimelineIsTermSafe(t *testing.T) {
+	src := "203.0.113.50"
+	ev := scanEvent(src, st0)
+	ev.Title = "scan\x1b]2;owned\x07"
+	ev.Details = "Nmap scan report\x1b[2J"
+	var b bytes.Buffer
+	if err := printTimeline(&b, []*event.Event{ev}, netip.MustParseAddr(src), false, gap); err != nil {
+		t.Fatal(err)
+	}
+	if strings.ContainsRune(b.String(), 0x1b) || strings.ContainsRune(b.String(), 0x07) {
+		t.Fatalf("control characters printed: %q", b.String())
+	}
+}

@@ -126,9 +126,9 @@ func printTimeline(w io.Writer, events []*event.Event, ip netip.Addr, all bool, 
 		o.Indexer = indexer
 		head = o.String()
 	}
-	fmt.Fprintf(w, "%s\nVerdict: %s\n", head, line)
+	fmt.Fprintf(w, "%s\nVerdict: %s\n", termSafe(head), termSafe(line))
 	if len(entries) > 0 {
-		fmt.Fprintf(w, "\n%s\n", followup.Timeline(entries, nil))
+		fmt.Fprintf(w, "\n%s\n", termSafe(followup.Timeline(entries, nil)))
 	}
 	var recon []*event.Event
 	for _, ev := range mine {
@@ -140,7 +140,7 @@ func printTimeline(w io.Writer, events []*event.Event, ip netip.Addr, all bool, 
 		recon = recon[len(recon)-1:]
 	}
 	for _, ev := range recon {
-		fmt.Fprintf(w, "\n== %s %s\n%s\n", ev.Time.Local().Format("2006-01-02 15:04:05"), ev.Title, ev.Details)
+		fmt.Fprintf(w, "\n== %s %s\n%s\n", ev.Time.Local().Format("2006-01-02 15:04:05"), termSafe(ev.Title), termSafe(ev.Details))
 	}
 	return nil
 }
