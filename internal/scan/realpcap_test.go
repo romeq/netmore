@@ -128,3 +128,18 @@ func TestRealNmapScans(t *testing.T) {
 		})
 	}
 }
+
+func TestTargetedPorts(t *testing.T) {
+	for _, tc := range []struct{ name, want string }{
+		{"nmap_fin", "1-200"},
+		{"nmap_xmas", "1-100"},
+		{"nmap_syn_sv_os", "top 1000"},
+	} {
+		if got := reconstruct(t, tc.name).Ports; got != tc.want {
+			t.Errorf("%s: Ports = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	if got := reconstruct(t, "nmap_udp").Ports; !strings.HasPrefix(got, "udp 53,67-69,") {
+		t.Errorf("nmap_udp: Ports = %q, want prefix %q", got, "udp 53,67-69,")
+	}
+}
