@@ -61,7 +61,7 @@ upgrade() { # how, args...: sets rc
 }
 
 step "a scratch origin with the commit under test on main"
-ug init -q --bare "$work/origin.git"
+ug init -q --bare -b main "$work/origin.git"
 ug -C "$src" push -q "$work/origin.git" HEAD:refs/heads/main
 ug clone -q "$work/origin.git" "$work/dev"
 install -d -o "$user" "$srv"
