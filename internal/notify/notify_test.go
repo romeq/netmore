@@ -392,6 +392,20 @@ func TestFailedAlertLeavesReportLoud(t *testing.T) {
 	}
 }
 
+func TestAlertedHasHardCap(t *testing.T) {
+	d := NewDispatcher([]Route{{Notifier: &fake{}}}, 0, quietLog())
+	for i := range 10000 {
+		d.alerted[strconv.Itoa(i)] = time.Now()
+	}
+	d.deliver(context.Background(), progressEvent(event.ScanAlert, event.Medium, "198.51.100.23", "s1"))
+	if len(d.alerted) != 10000 {
+		t.Errorf("alerted has %d entries, want 10000", len(d.alerted))
+	}
+	if _, ok := d.alerted["0|s1"]; ok {
+		t.Error("new key stored past the cap")
+	}
+}
+
 func TestAlertedIsBounded(t *testing.T) {
 	d := NewDispatcher([]Route{{Notifier: &fake{}}}, 0, quietLog())
 	old := time.Now().Add(-3 * time.Hour)

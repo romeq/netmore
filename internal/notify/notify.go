@@ -325,17 +325,22 @@ func (d *Dispatcher) deliver(ctx context.Context, e *event.Event) {
 	}
 }
 
+const maxAlerted = 10000
+
 // markAlerted bounds the map, since sources can be spoofed and a scan whose
 // report never comes would otherwise leave its key behind.
 func (d *Dispatcher) markAlerted(key string) {
-	if len(d.alerted) > 10000 {
+	if len(d.alerted) >= maxAlerted {
 		for k, t := range d.alerted {
 			if time.Since(t) > 2*time.Hour {
 				delete(d.alerted, k)
 			}
 		}
 	}
-	d.alerted[key] = time.Now()
+	// Past the cap the report goes out loud rather than the map growing.
+	if len(d.alerted) < maxAlerted {
+		d.alerted[key] = time.Now()
+	}
 }
 
 // SendNow delivers e synchronously to every route and returns per-route
