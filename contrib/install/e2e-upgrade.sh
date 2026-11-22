@@ -105,7 +105,8 @@ check "service not restarted" [ "$(pid)" = "$p" ]
 step "a version whose service does not start is rolled back"
 bad=$(commit "e2e: a unit that cannot start" "sed -i 's|^ExecStart=.*|ExecStart=/bin/false|' contrib/systemd/netmore.service")
 upgrade make -C "$srv" upgrade
-check "exits 1" [ "$rc" = 1 ]
+# make exits 2 whenever upgrade.sh fails; upgrade-test.sh checks the script's own 1.
+check "make fails" [ "$rc" = 2 ]
 check "checkout back at the previous commit" at "$c1"
 check "previous commit installed" installed "$c1"
 check "previous unit restored" grep -q '^ExecStart=/usr/local/bin/netmore run' /usr/local/lib/systemd/system/netmore.service
