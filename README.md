@@ -1,5 +1,7 @@
 # NetMore
 
+[![CI](https://github.com/romeq/netmore/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/romeq/netmore/actions/workflows/ci.yml)
+
 NetMore watches a host's network traffic and SSH logs, recognises attack-surface
 reconnaissance (nmap and similar scanners), and answers three questions for every
 scanner it sees:
@@ -840,7 +842,7 @@ and NetMore's report showed the same, delivered to a local ntfy server.
 ## Development
 
 ```
-cmd/netmore         CLI: run, analyze, stats, show, test-notify, check-config
+cmd/netmore         CLI: run, analyze, stats, show, test-notify, check-config, doctor
 internal/packet     decoded packet model
 internal/capture    libpcap live capture, pure-Go pcap/pcapng reader, decoder
 internal/scan       probe classification, nmap signatures, sessions, report and rendering
