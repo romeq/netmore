@@ -139,7 +139,7 @@ reports:
 
 ## Install
 
-Requirements: Linux (macOS works for development and offline analysis), Go ≥ 1.26, a C
+Requirements: Linux (macOS works for development and offline analysis), Go ≥ 1.27, a C
 compiler and libpcap headers (`apt install build-essential libpcap-dev`,
 `dnf install gcc libpcap-devel`, `apk add gcc musl-dev libpcap-dev`). The binary needs
 `libpcap` at runtime. Offline analysis of pcap files does not use libpcap.
