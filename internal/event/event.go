@@ -3,6 +3,7 @@ package event
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -67,9 +68,19 @@ const (
 	// SetupWarning: other software or settings stop NetMore from working
 	// (found by `netmore doctor` checks while running).
 	SetupWarning Kind = "setup_warning"
+	// ScanReturn: an address that scanned the host came back and tried
+	// something (sent once per watch).
+	ScanReturn Kind = "scan_return"
+	// ScanVerdict: what a scanner did after its scan, sent once it went
+	// quiet and then at a fixed interval for anything new.
+	ScanVerdict Kind = "scan_verdict"
+	// ScanFollowup: stored-only record of a scanner's later connections.
+	ScanFollowup Kind = "scan_followup"
+	// SSHFailures: stored-only roll-up of failed SSH logins from one address.
+	SSHFailures Kind = "ssh_failures"
 )
 
-var Kinds = []Kind{ScanAlert, ScanReport, SSHLogin, SSHBruteforce, SSHProbe, SSHLogout, Ban, Test, SetupWarning}
+var Kinds = []Kind{ScanAlert, ScanReport, SSHLogin, SSHBruteforce, SSHProbe, SSHLogout, Ban, Test, SetupWarning, ScanReturn, ScanVerdict, ScanFollowup, SSHFailures}
 
 type Origin struct {
 	IP          string   `json:"ip"`
@@ -83,6 +94,9 @@ type Origin struct {
 	Hops        int      `json:"hops,omitempty"`
 	OSGuess     string   `json:"os_guess,omitempty"`
 	MAC         string   `json:"mac,omitempty"`
+	// Indexer names the known internet indexer (Shodan, Censys, …) the
+	// address belongs to, when confirmed.
+	Indexer string `json:"indexer,omitempty"`
 }
 
 func (o *Origin) String() string {
@@ -112,6 +126,9 @@ func (o *Origin) String() string {
 	if o.MAC != "" {
 		parts = append(parts, "MAC "+o.MAC)
 	}
+	if o.Indexer != "" {
+		parts = append(parts, "known indexer ("+o.Indexer+")")
+	}
 	return strings.Join(parts, " | ")
 }
 
@@ -129,6 +146,7 @@ type Event struct {
 	Actions  []string        `json:"actions,omitempty"`
 	Scan     *scan.Report    `json:"scan,omitempty"`
 	SSH      *sshmon.Finding `json:"ssh,omitempty"`
+	Followup *Followup       `json:"followup,omitempty"`
 }
 
 // Store appends events as JSON lines. It is safe for concurrent use.
@@ -180,4 +198,13 @@ func ReadAll(path string, since time.Time, fn func(*Event)) error {
 		}
 	}
 	return sc.Err()
+}
+
+// ReadAllRotated is ReadAll over the most recent rotated file (path + ".1",
+// left uncompressed by logrotate's delaycompress) and then path itself.
+func ReadAllRotated(path string, since time.Time, fn func(*Event)) error {
+	if err := ReadAll(path+".1", since, fn); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return ReadAll(path, since, fn)
 }

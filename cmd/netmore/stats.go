@@ -14,7 +14,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"netmore/internal/config"
 	"netmore/internal/event"
+	"netmore/internal/followup"
 	"netmore/internal/notify"
 )
 
@@ -27,6 +29,15 @@ func storePath(fs *flag.FlagSet, cfgPath, override string) (string, error) {
 		return "", err
 	}
 	return cfg.Store.Path, nil
+}
+
+// scanGap is detection.session_idle: a scan starting within it of the
+// previous one's end continues that scan.
+func scanGap(fs *flag.FlagSet, cfgPath string) time.Duration {
+	if cfg, err := loadConfig(fs, cfgPath); err == nil {
+		return cfg.Detection.SessionIdle
+	}
+	return config.Default().Detection.SessionIdle
 }
 
 type counter map[string]int
@@ -63,9 +74,18 @@ func cmdStats(args []string) error {
 	users := counter{}
 	countries := counter{}
 	var logins []*event.Event
+	// Events that make up scanners' timelines, for SCANNERS and SSH USERS
+	// TRIED (reconstructions dropped to save memory).
+	var timeline []*event.Event
 	bans := 0
 	first, last := time.Time{}, time.Time{}
-	err = event.ReadAll(path, time.Now().Add(-*since), func(e *event.Event) {
+	err = event.ReadAllRotated(path, time.Now().Add(-*since), func(e *event.Event) {
+		switch e.Kind {
+		case event.ScanAlert, event.ScanReport, event.SSHLogin, event.Ban, event.ScanFollowup,
+			event.SSHFailures, event.ScanVerdict, event.ScanReturn, event.SSHBruteforce:
+			e.Details = ""
+			timeline = append(timeline, e)
+		}
 		if first.IsZero() || e.Time.Before(first) {
 			first = e.Time
 		}
@@ -96,12 +116,6 @@ func cmdStats(args []string) error {
 			}
 		case event.SSHLogin:
 			logins = append(logins, e)
-		case event.SSHBruteforce:
-			if e.SSH != nil {
-				for u, n := range e.SSH.Users {
-					users[u] = max(users[u], n)
-				}
-			}
 		case event.Ban:
 			bans++
 		}
@@ -141,8 +155,16 @@ func cmdStats(args []string) error {
 			fmt.Fprintf(w, "%s\t%d\n", termSafe(k), c[k])
 		}
 	}
+	users = usersTried(timeline)
 	section("SCAN TECHNIQUES", techniques)
 	section("SCANNER TOOLS", tools)
+	if sc := scannerCounts(timeline, scanGap(fs, *cfgPath)); len(sc) > 0 {
+		fmt.Fprintf(w, "\nSCANNERS (what they did next)\tCOUNT\n")
+		for _, what := range []string{followup.WhatLogin, followup.WhatCameBack, followup.WhatBlocked, followup.WhatNoReply, followup.WhatRescanned, followup.WhatLeft} {
+			fmt.Fprintf(w, "%s\t%d\n", followup.Phrase(what), sc[what])
+		}
+		fmt.Fprintf(w, "known indexers\t%d\n", sc["indexer"])
+	}
 	section("OPEN PORTS SEEN BY SCANNERS", openPorts)
 	section("SSH USERS TRIED", users)
 	section("COUNTRIES", countries)
@@ -164,7 +186,7 @@ func cmdShow(args []string) error {
 	fs := flag.NewFlagSet("show", flag.ExitOnError)
 	cfgPath := configFlag(fs)
 	store := fs.String("store", "", "event store path (overrides config)")
-	all := fs.Bool("all", false, "show every matching scan, not just the latest")
+	all := fs.Bool("all", false, "show every scan reconstruction, not just the latest")
 	fs.Parse(args)
 	if fs.NArg() != 1 {
 		return errors.New("usage: netmore show [-c config] <event-id|source-ip>")
@@ -175,14 +197,20 @@ func cmdShow(args []string) error {
 	if err != nil {
 		return err
 	}
-	var matches []*event.Event
-	err = event.ReadAll(path, time.Time{}, func(e *event.Event) {
-		if e.ID == key || ipErr == nil && e.Source == ip.String() && (e.Kind == event.ScanReport || e.Kind == event.SSHBruteforce || e.Kind == event.SSHLogin) {
+	var matches, mine []*event.Event
+	err = event.ReadAllRotated(path, time.Time{}, func(e *event.Event) {
+		if e.ID == key {
 			matches = append(matches, e)
+		}
+		if ipErr == nil && e.Source == ip.Unmap().String() {
+			mine = append(mine, e)
 		}
 	})
 	if err != nil {
 		return err
+	}
+	if ipErr == nil {
+		return printTimeline(os.Stdout, mine, ip, *all, scanGap(fs, *cfgPath))
 	}
 	if len(matches) == 0 {
 		return fmt.Errorf("no stored event matches %s", key)

@@ -3,6 +3,8 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -192,5 +194,37 @@ func TestDockerImageConfig(t *testing.T) {
 		!c.Fail2ban.Enabled || c.Log.Format != "json" || len(c.Notify.Targets) != 1 ||
 		!c.CrowdSec.Enabled || c.CrowdSec.URL != "http://crowdsec-service.crowdsec:8080" || c.CrowdSec.Password != "secret" {
 		t.Errorf("environment not applied: %+v", c)
+	}
+}
+
+func TestFollowupDefaults(t *testing.T) {
+	want := Followup{Enabled: true, Window: 168 * time.Hour, Quiet: 10 * time.Minute, Interval: 10 * time.Minute, MaxWait: time.Hour, MaxWatched: 50000}
+	if got := Default().Followup; !reflect.DeepEqual(got, want) {
+		t.Errorf("followup defaults = %+v, want %+v", got, want)
+	}
+}
+
+func TestFollowupValidation(t *testing.T) {
+	for _, tc := range []struct {
+		key string
+		mod func(*Followup)
+	}{
+		{"followup.quiet", func(f *Followup) { f.Quiet = 0 }},
+		{"followup.interval", func(f *Followup) { f.Interval = 0 }},
+		{"followup.max_wait", func(f *Followup) { f.MaxWait = 0 }},
+		{"followup.window", func(f *Followup) { f.Window = 5 * time.Minute }},
+		{"followup.max_watched", func(f *Followup) { f.MaxWatched = 0 }},
+	} {
+		c := Default()
+		tc.mod(&c.Followup)
+		err := c.Validate()
+		if err == nil || !strings.Contains(err.Error(), tc.key) {
+			t.Errorf("%s: err = %v", tc.key, err)
+		}
+	}
+	c := Default()
+	c.Ban.On = []string{"scan_return"}
+	if err := c.Validate(); err != nil {
+		t.Errorf("ban.on [scan_return]: %v", err)
 	}
 }

@@ -23,6 +23,7 @@ import (
 	"netmore/internal/crowdsec"
 	"netmore/internal/engine"
 	"netmore/internal/event"
+	"netmore/internal/followup"
 	"netmore/internal/jail"
 	"netmore/internal/notify"
 	"netmore/internal/origin"
@@ -213,7 +214,36 @@ func cmdRun(args []string) error {
 	for _, k := range cfg.Ban.On {
 		banOn[event.Kind(k)] = true
 	}
+	var (
+		watcher  *followup.Watcher
+		indexers *followup.Indexers
+		watchFn  func(netip.Addr, bool)
+	)
+	// The engine tells the capture loop which addresses to observe; sends
+	// never block it.
+	watchCh := make(chan watchCmd, 4096)
+	if cfg.Followup.Enabled {
+		watcher = followup.NewWatcher(followup.Config{
+			Window: cfg.Followup.Window, Quiet: cfg.Followup.Quiet, Interval: cfg.Followup.Interval, MaxWait: cfg.Followup.MaxWait,
+			ReturnDelay: 5 * time.Second, ScanGap: cfg.Detection.SessionIdle,
+			MaxWatched: cfg.Followup.MaxWatched, BruteThreshold: cfg.SSH.BruteforceThreshold,
+		})
+		indexers = followup.NewIndexers(cfg.Followup.Indexers.ReverseDNS, cfg.Followup.Indexers.ASN, cfg.Origin.ReverseDNS, nil)
+		if cfg.Capture.Enabled {
+			watchFn = func(a netip.Addr, on bool) {
+				select {
+				case watchCh <- watchCmd{a, on}:
+				default:
+					log.Warn("follow-up watch update dropped", "addr", a, "watch", on)
+				}
+			}
+		}
+	}
 	eng := engine.New(engine.Options{
+		Followup:       watcher,
+		Failures:       followup.NewFailures(cfg.SSH.BruteforceWindow),
+		Indexers:       indexers,
+		Watch:          watchFn,
 		Hostname:       cfg.Hostname,
 		Log:            log,
 		Store:          store,
@@ -228,6 +258,17 @@ func cmdRun(args []string) error {
 		ScanProgress:   cfg.Notify.ScanProgress,
 		BruteThreshold: cfg.SSH.BruteforceThreshold,
 	})
+
+	// Rebuild the watches from the store before anything runs, so a restart
+	// neither forgets scanners nor repeats their notifications.
+	var restored []netip.Addr
+	if cfg.Store.Path != "" {
+		if restored, err = eng.Restore(cfg.Store.Path, time.Now().Add(-cfg.Followup.Window)); err != nil {
+			log.Warn("restoring follow-up watches", "err", err)
+		} else if len(restored) > 0 {
+			log.Info("watching scanners from before the restart", "count", len(restored))
+		}
+	}
 
 	engCtx, stopEngine := context.WithCancel(context.Background())
 	dispCtx, stopDisp := context.WithCancel(context.Background())
@@ -276,6 +317,10 @@ func cmdRun(args []string) error {
 		sc := scanConfig(cfg)
 		sc.LocalOS = localOS()
 		tr = scan.NewTracker(sc, locals.Contains, trusted, eng.Scan)
+		tr.OnFollowup(eng.Followup)
+		for _, a := range restored {
+			tr.Watch(a)
+		}
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
@@ -289,6 +334,12 @@ func cmdRun(args []string) error {
 				select {
 				case p := <-pkts:
 					tr.Handle(p)
+				case c := <-watchCh:
+					if c.on {
+						tr.Watch(c.addr)
+					} else {
+						tr.Unwatch(c.addr)
+					}
 				case now := <-tick.C:
 					tr.Tick(now)
 					heartbeat.Store(now.UnixNano())
@@ -403,6 +454,11 @@ func startSSH(ctx context.Context, cfg *config.Config, log *slog.Logger, eng *en
 		}
 	}()
 	return nil
+}
+
+type watchCmd struct {
+	addr netip.Addr
+	on   bool
 }
 
 func orDefault(v, d string) string {

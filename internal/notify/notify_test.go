@@ -202,3 +202,39 @@ func TestEndpoint(t *testing.T) {
 		}
 	}
 }
+
+func TestVerdictBypassesCooldown(t *testing.T) {
+	f := &fake{}
+	d := NewDispatcher([]Route{{Notifier: f, MinSeverity: event.Low}}, 10*time.Minute, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { d.Run(ctx); close(done) }()
+	verdict := &event.Event{Kind: event.ScanVerdict, Severity: event.Medium, Source: "198.51.100.23", Title: "Verdict"}
+	if !d.Submit(verdict) || !d.Submit(verdict) {
+		t.Error("scan_verdict was suppressed by the cooldown")
+	}
+	ret := &event.Event{Kind: event.ScanReturn, Severity: event.High, Source: "198.51.100.23", Title: "Scanner came back"}
+	if !d.Submit(ret) {
+		t.Error("first scan_return suppressed")
+	}
+	if d.Submit(ret) {
+		t.Error("second scan_return within cooldown was not suppressed")
+	}
+	cancel()
+	<-done
+	if len(f.sent) != 3 {
+		t.Fatalf("sent %d, want 3", len(f.sent))
+	}
+}
+
+func TestScannerEventsShareIncident(t *testing.T) {
+	key := func(k event.Kind) string {
+		return incidentKey(Message{Event: &event.Event{Kind: k, Host: "web1", Source: "198.51.100.23"}})
+	}
+	want := key(event.ScanReport)
+	for _, k := range []event.Kind{event.ScanAlert, event.ScanReturn, event.ScanVerdict} {
+		if got := key(k); got != want {
+			t.Errorf("%s incident key = %q, want %q", k, got, want)
+		}
+	}
+}
