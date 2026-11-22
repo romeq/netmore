@@ -236,18 +236,30 @@ func TestZulip(t *testing.T) {
 func TestIncidentToolsGroupScanAlertAndReport(t *testing.T) {
 	var c capture
 	srv := c.server(t)
-	pd := build(t, TargetConfig{Type: "pagerduty", URL: srv.URL, RoutingKey: "R0UT1NG"})
-	og := build(t, TargetConfig{Type: "opsgenie", URL: srv.URL, Token: "gk"})
+	route := func(c TargetConfig) Route {
+		r, err := Build(c, event.Info, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	routes := []Route{
+		route(TargetConfig{Type: "pagerduty", URL: srv.URL, RoutingKey: "R0UT1NG"}),
+		route(TargetConfig{Type: "opsgenie", URL: srv.URL, Token: "gk"}),
+	}
 	alert := sample()
 	alert.Kind, alert.Host, alert.ID, alert.Time = event.ScanAlert, "web1", "a1", time.Unix(1700000000, 0)
 	report := *alert
 	report.Kind, report.ID = event.ScanReport, "r1"
-	for _, n := range []Notifier{pd, og} {
+	for _, r := range routes {
 		for _, e := range []*event.Event{alert, &report} {
-			if err := n.Send(context.Background(), MessageOf(e)); err != nil {
+			if err := r.Notifier.Send(context.Background(), r.message(e)); err != nil {
 				t.Fatal(err)
 			}
 		}
+	}
+	if m := route(TargetConfig{Type: "ntfy", URL: srv.URL, Topic: "t"}).message(alert); m.Body != "Source: 198.51.100.23\nActions: banned via fail2ban jail netmore" || m.Details != "" {
+		t.Errorf("short-alert notifier got %+v", m)
 	}
 
 	p1, p2 := jsonBody(t, c.body[0]), jsonBody(t, c.body[1])
@@ -262,8 +274,8 @@ func TestIncidentToolsGroupScanAlertAndReport(t *testing.T) {
 	if pl["severity"] != "error" || pl["source"] != "web1" || pl["timestamp"] != "2023-11-14T22:13:20Z" || cd["source_address"] != "198.51.100.23" {
 		t.Errorf("pagerduty payload %v", pl)
 	}
-	if _, ok := cd["reconstruction"]; ok {
-		t.Errorf("scan alert carries a reconstruction: %v", cd)
+	if r, _ := cd["reconstruction"].(string); !strings.HasPrefix(r, "Nmap scan report") {
+		t.Errorf("scan alert reconstruction %v", cd)
 	}
 	rcd := jsonBody(t, c.body[1])["payload"].(map[string]any)["custom_details"].(map[string]any)
 	if r, _ := rcd["reconstruction"].(string); !strings.HasPrefix(r, "Nmap scan report") {

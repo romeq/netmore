@@ -153,10 +153,10 @@ func ntfyPriority(s event.Severity) string {
 }
 
 func ntfyPriorityOf(m Message) string {
-	if p := ntfyPriority(m.Severity); !m.Quiet || p == "2" {
-		return p
+	if m.Quiet {
+		return "2"
 	}
-	return "2"
+	return ntfyPriority(m.Severity)
 }
 
 func ntfyTags(m Message) string {

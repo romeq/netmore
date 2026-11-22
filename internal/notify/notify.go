@@ -80,11 +80,16 @@ type Route struct {
 	Compact     bool
 }
 
+// incidentNotifier marks notifiers that fold a scan's alert and report into
+// one incident, whose body is the first event's: they need the full alert.
+type incidentNotifier interface{ foldsIncidents() }
+
 func (r Route) message(e *event.Event) Message {
 	if r.Compact {
 		return CompactMessageOf(e)
 	}
-	return MessageOf(e)
+	_, incident := r.Notifier.(incidentNotifier)
+	return messageOf(e, !incident)
 }
 
 func (r Route) accepts(e *event.Event) bool {
@@ -355,21 +360,18 @@ func (d *Dispatcher) SendNow(ctx context.Context, e *event.Event) map[string]err
 	return out
 }
 
-func MessageOf(e *event.Event) Message {
-	body := e.Summary
+func MessageOf(e *event.Event) Message { return messageOf(e, true) }
+
+func messageOf(e *event.Event, shortAlert bool) Message {
+	body, details := e.Summary, e.Details
+	if shortAlert && e.Kind == event.ScanAlert {
+		body, details = "Source: "+e.Source, ""
+		if e.Origin != nil {
+			body = "Source: " + e.Origin.String()
+		}
+	}
 	if len(e.Actions) > 0 {
 		body += "\nActions: " + strings.Join(e.Actions, "; ")
-	}
-	details := e.Details
-	if e.Kind == event.ScanAlert {
-		source := "Source: " + e.Source
-		if e.Origin != nil {
-			source = "Source: " + e.Origin.String()
-		}
-		body, details = source, ""
-		if len(e.Actions) > 0 {
-			body += "\nActions: " + strings.Join(e.Actions, "; ")
-		}
 	}
 	return Message{
 		Title:    fmt.Sprintf("[%s] %s", strings.ToUpper(e.Severity.String()), e.Title),

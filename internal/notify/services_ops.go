@@ -64,6 +64,7 @@ type PagerDuty struct {
 }
 
 func (p *PagerDuty) Name() string { return p.name }
+func (p *PagerDuty) foldsIncidents() {}
 
 func pagerDutySeverity(s event.Severity) string {
 	switch s {
@@ -120,6 +121,7 @@ type Opsgenie struct {
 }
 
 func (o *Opsgenie) Name() string { return o.name }
+func (o *Opsgenie) foldsIncidents() {}
 
 func opsgeniePriority(s event.Severity) string {
 	switch s {
