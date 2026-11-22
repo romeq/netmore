@@ -1,6 +1,6 @@
 package followup
 
-import "netmore/internal/event"
+import "github.com/romeq/netmore/internal/event"
 
 // Tally counts a watch's entries by what they say about the scanner.
 type Tally struct {

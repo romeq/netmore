@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"netmore/internal/jail"
+	"github.com/romeq/netmore/internal/jail"
 )
 
 // Action families by what they block with.

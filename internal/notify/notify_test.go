@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"netmore/internal/event"
+	"github.com/romeq/netmore/internal/event"
 )
 
 type capture struct {

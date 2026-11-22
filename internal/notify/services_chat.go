@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"netmore/internal/event"
+	"github.com/romeq/netmore/internal/event"
 )
 
 // Matrix posts an m.text message to a room through the client-server API.

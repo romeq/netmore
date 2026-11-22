@@ -14,9 +14,9 @@ import (
 	"strings"
 	"time"
 
-	"netmore/internal/config"
-	"netmore/internal/doctor"
-	"netmore/internal/event"
+	"github.com/romeq/netmore/internal/config"
+	"github.com/romeq/netmore/internal/doctor"
+	"github.com/romeq/netmore/internal/event"
 )
 
 func cmdDoctor(args []string) error {

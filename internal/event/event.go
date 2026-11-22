@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"netmore/internal/scan"
-	"netmore/internal/sshmon"
+	"github.com/romeq/netmore/internal/scan"
+	"github.com/romeq/netmore/internal/sshmon"
 )
 
 type Severity int

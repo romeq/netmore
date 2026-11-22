@@ -13,11 +13,11 @@ import (
 	"strings"
 	"time"
 
-	"netmore/internal/capture"
-	"netmore/internal/config"
-	"netmore/internal/engine"
-	"netmore/internal/scan"
-	"netmore/internal/sshmon"
+	"github.com/romeq/netmore/internal/capture"
+	"github.com/romeq/netmore/internal/config"
+	"github.com/romeq/netmore/internal/engine"
+	"github.com/romeq/netmore/internal/scan"
+	"github.com/romeq/netmore/internal/sshmon"
 )
 
 type listFlag []string

@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"netmore/internal/config"
-	"netmore/internal/crowdsec"
-	"netmore/internal/notify"
+	"github.com/romeq/netmore/internal/config"
+	"github.com/romeq/netmore/internal/crowdsec"
+	"github.com/romeq/netmore/internal/notify"
 )
 
 var testNow = time.Date(2026, 11, 19, 12, 0, 0, 0, time.Local)

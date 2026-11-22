@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"netmore/internal/hostnet"
+	"github.com/romeq/netmore/internal/hostnet"
 )
 
 // ACLEntry is one entry of a POSIX access ACL.

@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"netmore/internal/event"
-	"netmore/internal/scan"
+	"github.com/romeq/netmore/internal/event"
+	"github.com/romeq/netmore/internal/scan"
 )
 
 func reportEvent(at time.Time) *event.Event {

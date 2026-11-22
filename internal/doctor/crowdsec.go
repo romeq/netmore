@@ -11,7 +11,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"netmore/internal/crowdsec"
+	"github.com/romeq/netmore/internal/crowdsec"
 )
 
 const csBouncerConf = "/etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml"

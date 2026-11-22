@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"netmore/internal/event"
+	"github.com/romeq/netmore/internal/event"
 )
 
 // incidentKey groups notifications about the same thing so incident tools

@@ -12,7 +12,7 @@ import (
 	"sort"
 	"strings"
 
-	"netmore/internal/config"
+	"github.com/romeq/netmore/internal/config"
 )
 
 type Level int

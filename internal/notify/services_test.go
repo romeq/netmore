@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"netmore/internal/event"
+	"github.com/romeq/netmore/internal/event"
 )
 
 // serveWith routes the package HTTP client into h.

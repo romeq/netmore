@@ -10,7 +10,7 @@ import (
 
 	"github.com/oschwald/maxminddb-golang/v2"
 
-	"netmore/internal/event"
+	"github.com/romeq/netmore/internal/event"
 )
 
 type Config struct {

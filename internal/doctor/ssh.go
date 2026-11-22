@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"netmore/internal/config"
-	"netmore/internal/sshmon"
+	"github.com/romeq/netmore/internal/config"
+	"github.com/romeq/netmore/internal/sshmon"
 )
 
 func (d *doctor) checkSSH(ctx context.Context) {

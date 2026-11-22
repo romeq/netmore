@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"netmore/internal/event"
+	"github.com/romeq/netmore/internal/event"
 )
 
 // Timeline renders entries oldest first, one line each:

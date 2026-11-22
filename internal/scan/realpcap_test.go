@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"netmore/internal/capture"
-	"netmore/internal/scan"
+	"github.com/romeq/netmore/internal/capture"
+	"github.com/romeq/netmore/internal/scan"
 )
 
 // The fixtures in testdata are real nmap 7.95 scans captured on the target

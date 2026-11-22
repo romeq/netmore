@@ -5,7 +5,7 @@ import (
 	"sort"
 	"time"
 
-	"netmore/internal/event"
+	"github.com/romeq/netmore/internal/event"
 )
 
 const maxFailureSources = 100000

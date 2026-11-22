@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"netmore/internal/packet"
+	"github.com/romeq/netmore/internal/packet"
 )
 
 type Report struct {

@@ -1,4 +1,4 @@
-module netmore
+module github.com/romeq/netmore
 
 go 1.27.0
 

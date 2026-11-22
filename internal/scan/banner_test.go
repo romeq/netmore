@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"netmore/internal/packet"
+	"github.com/romeq/netmore/internal/packet"
 )
 
 // tlv encodes one BER element with a short or long length.

@@ -13,10 +13,10 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"netmore/internal/crowdsec"
-	"netmore/internal/event"
-	"netmore/internal/jail"
-	"netmore/internal/notify"
+	"github.com/romeq/netmore/internal/crowdsec"
+	"github.com/romeq/netmore/internal/event"
+	"github.com/romeq/netmore/internal/jail"
+	"github.com/romeq/netmore/internal/notify"
 )
 
 type Config struct {

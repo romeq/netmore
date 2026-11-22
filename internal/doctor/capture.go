@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"netmore/internal/hostnet"
+	"github.com/romeq/netmore/internal/hostnet"
 )
 
 // capturedInterfaces mirrors capture.DefaultInterface when no interfaces are

@@ -7,7 +7,7 @@ import (
 	"net/url"
 	"strconv"
 
-	"netmore/internal/event"
+	"github.com/romeq/netmore/internal/event"
 )
 
 // Pushover sends to the Pushover API (https://pushover.net/api).

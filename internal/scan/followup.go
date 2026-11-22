@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"netmore/internal/packet"
+	"github.com/romeq/netmore/internal/packet"
 )
 
 // ObsKind is what one connection from a watched address amounted to. The

@@ -15,7 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"netmore/internal/event"
+	"github.com/romeq/netmore/internal/event"
 )
 
 type Message struct {

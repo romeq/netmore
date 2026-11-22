@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"netmore/internal/event"
-	"netmore/internal/scan"
-	"netmore/internal/sshmon"
+	"github.com/romeq/netmore/internal/event"
+	"github.com/romeq/netmore/internal/scan"
+	"github.com/romeq/netmore/internal/sshmon"
 )
 
 const maxSamples = 10

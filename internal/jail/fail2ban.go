@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"netmore/internal/ban"
+	"github.com/romeq/netmore/internal/ban"
 )
 
 type Config struct {

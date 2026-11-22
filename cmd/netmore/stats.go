@@ -14,10 +14,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"netmore/internal/config"
-	"netmore/internal/event"
-	"netmore/internal/followup"
-	"netmore/internal/notify"
+	"github.com/romeq/netmore/internal/config"
+	"github.com/romeq/netmore/internal/event"
+	"github.com/romeq/netmore/internal/followup"
+	"github.com/romeq/netmore/internal/notify"
 )
 
 func storePath(fs *flag.FlagSet, cfgPath, override string) (string, error) {

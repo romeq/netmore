@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"netmore/internal/event"
+	"github.com/romeq/netmore/internal/event"
 )
 
 // send performs one HTTP request and treats any non-2xx status as an error.

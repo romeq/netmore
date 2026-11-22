@@ -7,8 +7,8 @@ import (
 	"sort"
 	"time"
 
-	"netmore/internal/event"
-	"netmore/internal/followup"
+	"github.com/romeq/netmore/internal/event"
+	"github.com/romeq/netmore/internal/followup"
 )
 
 // timelineEntries collects the timeline entries of one source's events,

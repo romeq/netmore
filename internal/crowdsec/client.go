@@ -24,7 +24,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"netmore/internal/ban"
+	"github.com/romeq/netmore/internal/ban"
 )
 
 type Config struct {

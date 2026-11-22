@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"netmore/internal/doctor"
+	"github.com/romeq/netmore/internal/doctor"
 )
 
 func TestDoctorNotifyOnChange(t *testing.T) {

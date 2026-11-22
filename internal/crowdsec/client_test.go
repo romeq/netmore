@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"netmore/internal/ban"
+	"github.com/romeq/netmore/internal/ban"
 )
 
 type lapi struct {
