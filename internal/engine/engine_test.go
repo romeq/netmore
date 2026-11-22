@@ -110,3 +110,23 @@ func TestNoBanForNonHostAddresses(t *testing.T) {
 		t.Errorf("%d bans", bans)
 	}
 }
+
+func TestHistoryIsBounded(t *testing.T) {
+	e := New(Options{Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	old := time.Now().Add(-2 * time.Hour)
+	for i := range maxHistory + 5000 {
+		ip := netip.AddrFrom4([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)})
+		e.history(ip)
+		if i < 100 {
+			e.hist[ip].seen = old
+		}
+	}
+	e.handled = 255
+	e.gc()
+	if n := len(e.hist); n > maxHistory {
+		t.Fatalf("%d sources remembered", n)
+	}
+	if _, ok := e.hist[netip.AddrFrom4([4]byte{10, 0, 0, 1})]; ok {
+		t.Error("a quiet source was kept")
+	}
+}

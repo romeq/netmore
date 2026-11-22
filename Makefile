@@ -71,6 +71,8 @@ install: build install-docs
 		contrib/install/upgrade.sh >$(DESTDIR)$(BINDIR)/netmore-upgrade
 	chmod 0755 $(DESTDIR)$(BINDIR)/netmore-upgrade
 	[ -e $(DESTDIR)$(SYSCONFDIR)/netmore/netmore.yaml ] || install -m 0640 netmore.example.yaml $(DESTDIR)$(SYSCONFDIR)/netmore/netmore.yaml
+	@# Secrets the config refers to; systemd reads it as root, nobody else needs to.
+	[ -e $(DESTDIR)$(SYSCONFDIR)/netmore/netmore.env ] || install -m 0600 /dev/null $(DESTDIR)$(SYSCONFDIR)/netmore/netmore.env
 	$(CONFFILE) install contrib/systemd/netmore.service $(SYSTEMDDIR)/netmore.service
 	$(CONFFILE) install contrib/systemd/netmore.tmpfiles $(TMPFILESDIR)/netmore.conf
 	$(CONFFILE) install contrib/logrotate/netmore $(SYSCONFDIR)/logrotate.d/netmore
@@ -80,7 +82,9 @@ install: build install-docs
 	install -d -m 0755 $(DESTDIR)$(DATADIR)
 	git -c safe.directory='$(CURDIR)' rev-parse HEAD >$(DESTDIR)$(DATADIR)/installed-commit 2>/dev/null || \
 		rm -f $(DESTDIR)$(DATADIR)/installed-commit
-	touch $(DESTDIR)/var/log/netmore/bans.log
+	@# Not touch: the netmore user owns this directory when the service runs
+	@# unprivileged, and touch creates the file a symlink left there points to.
+	[ -e $(DESTDIR)/var/log/netmore/bans.log ] || install -m 0640 /dev/null $(DESTDIR)/var/log/netmore/bans.log
 ifneq ($(SYSTEMDDIR),$(UNITDIR))
 	@# Older versions installed the unit in /etc, where it overrides this one.
 	$(CONFFILE) migrate contrib/systemd/netmore.service $(UNITDIR)/netmore.service \
@@ -114,7 +118,7 @@ install-fail2ban:
 		"fail2ban now reads it as your overrides of jail.d/netmore.conf"
 	$(CONFFILE) install contrib/systemd/netmore.tmpfiles $(TMPFILESDIR)/netmore.conf
 	install -d -m 0750 $(DESTDIR)/var/log/netmore
-	touch $(DESTDIR)/var/log/netmore/bans.log
+	[ -e $(DESTDIR)/var/log/netmore/bans.log ] || install -m 0640 /dev/null $(DESTDIR)/var/log/netmore/bans.log
 	@echo "Now reload fail2ban: sudo fail2ban-client reload"
 	$(DOCTOR)
 

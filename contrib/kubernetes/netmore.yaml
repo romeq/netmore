@@ -101,6 +101,11 @@ spec:
             runAsUser: 0
             readOnlyRootFilesystem: true
             allowPrivilegeEscalation: false
+            # The runtime's default system call filter, which Docker and
+            # Podman apply on their own; kubelet runs pods unconfined unless
+            # told otherwise.
+            seccompProfile:
+              type: RuntimeDefault
             capabilities:
               drop: [ALL]
               add: [NET_RAW, NET_ADMIN, DAC_READ_SEARCH]

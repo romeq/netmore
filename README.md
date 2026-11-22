@@ -75,7 +75,8 @@ scans still add up.
 500 000 flows and ICMP probes, and 1 048 576 targets and port records in all (262 144 per
 source). When the records run out, sources that never became scanners are dropped first,
 then the largest running scan is reported early; a report that hit its source's limit says
-so in a note.
+so in a note. For linking SSH activity to earlier scans and bans, the last 24 hours of up to
+100 000 sources are remembered.
 
 ## What is recognised
 
@@ -138,7 +139,7 @@ reports:
 
 ## Install
 
-Requirements: Linux (macOS works for development and offline analysis), Go ≥ 1.26, a C
+Requirements: Linux (macOS works for development and offline analysis), Go ≥ 1.27, a C
 compiler and libpcap headers (`apt install build-essential libpcap-dev`,
 `dnf install gcc libpcap-devel`, `apk add gcc musl-dev libpcap-dev`). The binary needs
 `libpcap` at runtime. Offline analysis of pcap files does not use libpcap.
@@ -155,7 +156,8 @@ sudo make install
 ```
 
 `make install` puts the binary and `netmore-upgrade` in `/usr/local/bin`, the example
-config in `/etc/netmore/netmore.yaml` (if none exists), the systemd unit, the upgrade
+config in `/etc/netmore/netmore.yaml` and an empty `/etc/netmore/netmore.env` (mode 0600,
+for secrets) if they do not exist, the systemd unit, the upgrade
 service and timer and a tmpfiles.d entry in `/usr/local/lib/systemd/system` and
 `/usr/local/lib/tmpfiles.d` (vendor locations, so your own changes live in `/etc`), a
 logrotate config in `/etc/logrotate.d`, and the example files for Kubernetes, Podman and
@@ -242,7 +244,7 @@ before anything is installed.
 **When an upgrade fails.** A version that fails to build, is rejected by
 `check-config`, fails to install, or whose service does not start (or stops within 10
 seconds) is rolled back: the checkout and the previous version are put back and the
-service is restarted. The failure is recorded in `/var/lib/netmore/upgrade.state`;
+service is restarted. The failure is recorded in `/var/lib/netmore-upgrade/upgrade.state`;
 `netmore doctor` reports it as `upgrade.failed`, so the running service notifies you, and
 `make upgrade` without `TO=` skips that commit until a newer one appears. Naming the
 branch retries it: `sudo netmore-upgrade main`.
@@ -260,7 +262,22 @@ journalctl -u netmore-upgrade
 
 The upgrade service also finds Go in `/usr/local/go/bin`, where the official tarball puts
 it. Git commands run as the checkout's owner, so root never leaves files in your `.git`
-and fetches use that user's SSH keys; a checkout owned by root works the same way.
+and fetches use that user's SSH keys; a checkout owned by root works the same way. Root
+builds and installs whatever the checkout holds, so its owner, and anyone who can push to
+the branch it follows, can run code as root on the host.
+
+**Signed upgrades.** To install only commits you signed, set this in the checkout, as its
+owner:
+
+```bash
+git -C /srv/netmore config netmore.verifySignatures true
+```
+
+A commit `git verify-commit` does not accept, with the owner's GnuPG keyring or
+`gpg.ssh.allowedSignersFile` for SSH signatures, is then not installed: it is recorded as
+a failed upgrade (`netmore doctor` reports it) and skipped until a newer commit appears.
+This covers `make upgrade TO=…` too, so a revert to a commit from before you signed needs
+the setting removed for that run.
 
 ### systemd service
 
@@ -278,13 +295,14 @@ running, and `systemctl status netmore` shows what NetMore is doing:
 - **Sandbox.** It runs as root, but limited to the capabilities it needs
   (`CAP_NET_RAW`, `CAP_NET_ADMIN`, and `CAP_DAC_READ_SEARCH` for auth logs owned by
   `syslog:adm`). The filesystem is read-only except `/var/lib/netmore`,
-  `/var/log/netmore` and the fail2ban socket, and devices, kernel tunables, namespaces and
-  system calls are restricted. `systemd-analyze security netmore` rates it 2.7 ("OK").
+  `/var/log/netmore` and the fail2ban socket, `/etc/shadow` and `/etc/gshadow` are hidden,
+  and devices, IPC, kernel tunables, namespaces and system calls are restricted. `systemd-analyze security netmore` rates it 2.7 ("OK").
   `fail2ban-client`, `journalctl`, `ban.command` and `command` notifiers run under the
   same limits; put overrides in `sudo systemctl edit netmore` (a drop-in, which upgrades
   never touch).
-- **Environment.** `/etc/netmore/netmore.env` (optional) is read for `${VAR}`
-  references in the config, e.g. `NTFY_TOKEN=…`.
+- **Environment.** `/etc/netmore/netmore.env` is read for `${VAR}` references in the
+  config, e.g. `NTFY_TOKEN=…`. Keep it mode 0600: systemd reads it as root, and
+  `netmore doctor` warns when other users can read it or the config.
 - **Stopping** flushes running scans as reports and delivers pending notifications
   (`TimeoutStopSec=30s`).
 - **Logs.** `/var/lib/netmore/events.jsonl` and `/var/log/netmore/bans.log` are rotated
@@ -403,6 +421,9 @@ user with only the two capture capabilities; systemd hands `/var/lib/netmore` an
 `/var/log/netmore` over to it. Set `fail2ban.mode: log` first. Delete the drop-in and
 restart to run as root again.
 
+[SECURITY.md](SECURITY.md) describes what NetMore trusts, how the service, the install,
+the upgrades and the parsers are hardened, and what is left to you.
+
 ### Docker
 
 The image watches the host it runs on, so it shares the host's network stack and reads
@@ -482,7 +503,8 @@ it to `/etc/containers/systemd/` and `systemctl daemon-reload`.
 [`contrib/kubernetes/netmore.yaml`](contrib/kubernetes/netmore.yaml) runs NetMore as a
 DaemonSet on every node (control plane included): `hostNetwork`, the node's `/var/log`,
 journal machine ID and time zone, `/var/lib/netmore` and `/var/log/netmore` on the node,
-and only `NET_RAW`, `NET_ADMIN` and `DAC_READ_SEARCH`. The namespace is labelled for
+only `NET_RAW`, `NET_ADMIN` and `DAC_READ_SEARCH`, and the runtime's default seccomp
+profile. The namespace is labelled for
 privileged pods (Pod Security Admission). Settings come from the `netmore-settings`
 ConfigMap and an optional `netmore-env` Secret with the same `NETMORE_*` variables. Bans
 go to the node's fail2ban in `log` mode, or to an in-cluster CrowdSec LAPI. Pod and
@@ -552,6 +574,7 @@ must fail twice in a row first. What it checks:
 | logrotate | another config that also rotates NetMore's files (logrotate stops on duplicates); NetMore's config removed |
 | Log shippers | a shipper configured for NetMore's events whose service user cannot read them |
 | systemd | a full copy of the unit in `/etc/systemd/system` that shadows the installed one |
+| NetMore's own files | `/etc/netmore`, `netmore.yaml` or `netmore.env` owned or writable by anyone but root (the configuration names commands root runs); `netmore.env` or `netmore.yaml` readable by other users; an upgrade that failed or was refused |
 
 Inside a container (Docker, a Kubernetes pod) the host's services are out of sight, so
 only capture, SSH sources, CrowdSec and notifier checks run; a system container that
@@ -676,7 +699,8 @@ netmore show 198.51.100.23
 
 `stats` aggregates the event store (event kinds, top sources, techniques, tools, open ports
 seen by scanners, SSH users tried, countries, logins, bans). `show` prints the stored
-reconstruction for a source address or event ID (`-all` for every match).
+reconstruction for a source address or event ID (`-all` for every match). Both replace
+control characters in stored text with `?`.
 `test-notify` sends a sample alert to every target; `check-config` validates the file;
 `doctor` checks the software around NetMore (see
 [Running alongside other software](#running-alongside-other-software)).
@@ -754,13 +778,12 @@ make test
 ```
 
 `make test` runs the Go tests and the shell tests of the install and upgrade scripts. The
-parsers of packets, banners, sshd lines and `fail2ban-client -d` output have fuzz targets;
-`go test` replays their seeds and any failing input saved under `testdata/fuzz`, and
-`go test ./internal/sshmon -run '^$' -fuzz FuzzUserName -fuzztime 1m` fuzzes one. CI
-(`.github/workflows/ci.yml`, on pushes to `main` and on pull requests) also runs gofmt,
-`go vet`, `go test -race`, shellcheck, govulncheck, each fuzz target for 30 s, the Docker
-build, and
-`contrib/install/e2e-upgrade.sh`: a real install on the runner's systemd that is upgraded,
+parsers of packets, pcap files, banners, sshd lines and `fail2ban-client -d` output have
+fuzz targets; `go test` replays their seeds and any failing input saved under
+`testdata/fuzz`, and `go test ./internal/sshmon -run '^$' -fuzz FuzzUserName -fuzztime 1m`
+fuzzes one. CI (`.github/workflows/ci.yml`, on pushes to `main` and on pull requests) also
+runs gofmt, `go vet`, `go test -race`, shellcheck, govulncheck, each fuzz target for 30 s,
+the Docker build, and `contrib/install/e2e-upgrade.sh`: a real install on the runner's systemd that is upgraded,
 rolled back, reverted to a commit older than `make upgrade`, upgraded again by the timer's
 service and uninstalled.
 

@@ -19,11 +19,16 @@
 # recorded in $NETMORE_STATEDIR/upgrade.state: `netmore doctor` reports it,
 # and runs without REF skip that commit until a newer one appears.
 #
+# With `git config netmore.verifySignatures true` in the checkout, only a
+# commit that `git verify-commit` accepts (run as the checkout's owner, with
+# that user's keys and gpg.ssh.allowedSignersFile) is installed; any other
+# is recorded as a failure.
+#
 # Exit status: 0 upgraded, already up to date, pinned, or skipped a commit
 # that failed before; 1 the upgrade failed; 2 refused (usage, local changes).
 #
 # For tests: NETMORE_CHECKOUT and NETMORE_LAYOUT replace the two settings
-# below; NETMORE_STATEDIR (/var/lib/netmore), NETMORE_UPGRADE_SYSTEMD (1 or
+# below; NETMORE_STATEDIR (/var/lib/netmore-upgrade), NETMORE_UPGRADE_SYSTEMD (1 or
 # 0; default: whether systemd is running), NETMORE_UPGRADE_SETTLE (seconds
 # the restarted service must stay up, 10) and NETMORE_UPGRADE_MIN (the
 # oldest commit that may be installed).
@@ -61,7 +66,12 @@ ref=${1:-}
 
 checkout=${NETMORE_CHECKOUT:-$checkout}
 layout=${NETMORE_LAYOUT:-$layout}
-statedir=${NETMORE_STATEDIR:-/var/lib/netmore}
+# Not /var/lib/netmore: the netmore user owns that when the service runs
+# unprivileged, and could point a file root writes there at /etc/shadow.
+statedir=${NETMORE_STATEDIR:-/var/lib/netmore-upgrade}
+# Where earlier versions kept them; removed after an upgrade.
+legacy=
+[ -n "${NETMORE_STATEDIR:-}" ] || legacy=/var/lib/netmore
 settle=${NETMORE_UPGRADE_SETTLE:-10}
 # The first version whose make install keeps locally changed files.
 min=${NETMORE_UPGRADE_MIN:-5c94c599a7b0cd5538bda7f5b0a8b0034b67fd11}
@@ -128,8 +138,17 @@ desc() {
 state_get() { sed -n "s/^$1=//p" "$state" 2>/dev/null | tail -n 1; }
 has_target() { grep -q "^$1:" Makefile; }
 
+# Root writes the state and opens the lock without guarding against
+# symlinks, so nobody else may write to the directory.
+[ -d "$statedir" ] || install -d -m 0755 "$statedir"
+mode=$(stat -c %a "$statedir" 2>/dev/null || stat -f %Lp "$statedir")
+uid=$(stat -c %u "$statedir" 2>/dev/null || stat -f %u "$statedir")
+case $mode in *[2367]? | *[2367]) uid=writable ;; esac
+if [ -L "$statedir" ] || [ "$uid" != "$(id -u)" ]; then
+	die "$statedir must be a directory that only $(id -un) can write to"
+fi
+
 # One upgrade at a time.
-[ -d "$statedir" ] || install -d -m 0750 "$statedir"
 if command -v flock >/dev/null; then
 	exec 9>"$statedir/upgrade.lock"
 	flock -n 9 || die "another upgrade is running"
@@ -297,6 +316,16 @@ if [ "$target" = "$installed" ]; then
 	exit 0
 fi
 
+# Whoever can push to the branch otherwise decides what root runs here.
+if [ "$(g config --bool netmore.verifySignatures 2>/dev/null || true)" = true ]; then
+	if ! verified=$(g verify-commit "$target" 2>&1); then
+		[ -z "$verified" ] || say "$verified"
+		say "$(short "$target") is not installed: git verify-commit does not accept its signature (netmore.verifySignatures)"
+		record "$(short "$target") has no signature git verify-commit accepts (netmore.verifySignatures)"
+		exit 1
+	fi
+fi
+
 say "installing $(desc "$target")${installed:+, replacing $(desc "$installed")}"
 move
 mk build || abandon "make build failed for $(short "$target")"
@@ -337,6 +366,7 @@ else
 fi
 
 rm -f "$state"
+[ -z "$legacy" ] || rm -f "$legacy/upgrade.state" "$legacy/upgrade.lock" 2>/dev/null || true
 if [ -n "$follow" ]; then
 	say "installed $(desc "$target"), following $follow"
 else

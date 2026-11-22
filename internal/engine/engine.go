@@ -102,7 +102,26 @@ func (e *Engine) gc() {
 			delete(e.hist, ip)
 		}
 	}
+	// Spoofed scanners can each leave an entry; past the cap, forget the
+	// quiet ones first, then any (map order).
+	if len(e.hist) <= maxHistory {
+		return
+	}
+	for ip, h := range e.hist {
+		if time.Since(h.seen) > time.Hour {
+			delete(e.hist, ip)
+		}
+	}
+	for ip := range e.hist {
+		if len(e.hist) <= maxHistory*9/10 {
+			break
+		}
+		delete(e.hist, ip)
+	}
 }
+
+// maxHistory bounds the sources the engine remembers scans and bans of.
+const maxHistory = 100000
 
 func (e *Engine) history(ip netip.Addr) *history {
 	h := e.hist[ip]
