@@ -142,11 +142,17 @@ func TestChatPlatformsRespectLimits(t *testing.T) {
 }
 
 type fake struct {
+	name string
 	mu   sync.Mutex
 	sent []Message
 }
 
-func (f *fake) Name() string { return "fake" }
+func (f *fake) Name() string {
+	if f.name == "" {
+		return "fake"
+	}
+	return f.name
+}
 func (f *fake) Send(_ context.Context, m Message) error {
 	f.mu.Lock()
 	f.sent = append(f.sent, m)
@@ -269,9 +275,10 @@ func TestBuildCompact(t *testing.T) {
 }
 
 func TestDispatcherCompactPerRoute(t *testing.T) {
-	short, full := &fake{}, &fake{}
+	short, full := &fake{name: "short"}, &fake{name: "full"}
 	d := NewDispatcher([]Route{{Notifier: short, Compact: true}, {Notifier: full}}, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if got := d.SendNow(context.Background(), sample()); len(got) != 1 {
+	got := d.SendNow(context.Background(), sample())
+	if _, ok := got["short"]; !ok || len(got) != 2 {
 		t.Fatalf("SendNow = %v", got)
 	}
 	if len(short.sent) != 1 || len(full.sent) != 1 {
