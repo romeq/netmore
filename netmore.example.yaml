@@ -13,8 +13,9 @@ interfaces: []
 # detected automatically and refreshed every minute).
 local_addresses: []
 
-# Sources that are never reported as scanners and never banned
-# (monitoring systems, your office, load balancer health checks).
+# Sources that are never reported as scanners and never banned (monitoring
+# systems, your office, load balancer health checks). Only their SSH logins
+# and critical events are notified; the rest are stored for stats and show.
 allowlist: []
 #  - 192.0.2.0/24
 #  - 203.0.113.7

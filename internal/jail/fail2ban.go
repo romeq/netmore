@@ -143,10 +143,18 @@ func clean(s string) string {
 	return strings.NewReplacer("\n", " ", "\r", " ", `"`, "'").Replace(s)
 }
 
+// Exempt reports whether the jail's ignoreip covers ip.
+func (j *Jail) Exempt(ip netip.Addr) (string, bool) {
+	if p, ok := j.ignored(ip); ok {
+		return fmt.Sprintf("%s (ignoreip %s)", j.Name(), p), true
+	}
+	return "", false
+}
+
 // Ban asks fail2ban to ban r.IP, unless the jail's ignoreip covers it.
 func (j *Jail) Ban(ctx context.Context, r ban.Request) error {
-	if p, ok := j.ignored(r.IP); ok {
-		return fmt.Errorf("%w by %s (ignoreip %s)", ban.ErrIgnored, j.Name(), p)
+	if why, ok := j.Exempt(r.IP); ok {
+		return fmt.Errorf("%w by %s", ban.ErrIgnored, why)
 	}
 	var errs []string
 	if j.logf != nil {

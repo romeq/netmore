@@ -399,7 +399,9 @@ to every enabled backend. Successful logins never cause bans. Addresses in `allo
 the host's own addresses, loopback and addresses that name no host (`0.0.0.0`, `::`,
 multicast, `255.255.255.255`) are never banned, and neither are addresses the
 backend's own admin settings exempt: the netmore jail's `ignoreip` and CrowdSec's parser
-whitelists (both are otherwise bypassed by direct ban requests). (`fail2ban.on`,
+whitelists (both are otherwise bypassed by direct ban requests). These backend exemptions
+stop that backend's ban only: the other backends still ban, and the events are notified
+as usual. (`fail2ban.on`,
 `fail2ban.min_severity` and `fail2ban.recheck` from earlier versions still work.)
 
 #### fail2ban
@@ -670,7 +672,7 @@ The most important settings:
 | Key | Default | Meaning |
 |---|---|---|
 | `interfaces` | first up non-loopback | capture interfaces (`any` on Linux for all) |
-| `allowlist` | – | trusted sources: never reported as scanners, never banned |
+| `allowlist` | – | trusted sources: never reported as scanners, never banned, notified only about logins and critical events |
 | `capture.bpf` | `ip or ip6` | kernel filter; exclude trusted bulk traffic on busy hosts |
 | `detection.min_ports` | 10 | distinct ports before plain connections count as a scan |
 | `detection.session_idle` | 90s | silence that ends a scan and sends the full report |
@@ -761,6 +763,12 @@ Opsgenie, whose incident keeps the first event's body and so gets the full alert
 side chose (user names, requests) cannot mention a channel: mention syntax is neutralised
 per platform. Redirects are followed only within the target's host (and from `http` to
 `https` there), since the request carries the target's token in its URL, headers or body.
+
+For an address in `allowlist`, only `ssh_login` and critical events are sent. Its other
+SSH events are still stored with the action `not notified: in allowlist`, so `stats` and
+`show` list them; its scans are not recorded. The netmore jail's `ignoreip` and CrowdSec
+parser whitelists do not affect notifications: stock configs exempt whole private ranges,
+and a LAN host that brute-forces its way in must still be reported.
 
 ### Events and severities
 

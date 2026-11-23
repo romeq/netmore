@@ -85,6 +85,12 @@ func TestIgnoreIPHonoured(t *testing.T) {
 	if err := j.Ban(context.Background(), ban.Request{IP: netip.MustParseAddr("198.51.100.1")}); err != nil || banips != 1 {
 		t.Fatalf("err=%v banips=%d", err, banips)
 	}
+	if why, ok := j.Exempt(netip.MustParseAddr("::ffff:203.0.113.5")); !ok || why != "fail2ban jail netmore (ignoreip 203.0.113.0/24)" {
+		t.Errorf("Exempt = %q, %v", why, ok)
+	}
+	if _, ok := j.Exempt(netip.MustParseAddr("198.51.100.1")); ok {
+		t.Error("198.51.100.1 exempt")
+	}
 	if dumps != 1 {
 		t.Errorf("ignoreip read %d times, want once per %s", dumps, ignoreRefresh)
 	}

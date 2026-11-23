@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/netip"
@@ -130,5 +131,126 @@ func TestHistoryIsBounded(t *testing.T) {
 	}
 	if _, ok := e.hist[netip.AddrFrom4([4]byte{10, 0, 0, 1})]; ok {
 		t.Error("a quiet source was kept")
+	}
+}
+
+// exemptBackend behaves like a fail2ban jail whose ignoreip covers prefix.
+type exemptBackend struct{ prefix netip.Prefix }
+
+func (b exemptBackend) Name() string { return "jail" }
+func (b exemptBackend) Close()       {}
+func (b exemptBackend) Ban(_ context.Context, r ban.Request) error {
+	if b.prefix.Contains(r.IP) {
+		return fmt.Errorf("%w by jail (ignoreip %s)", ban.ErrIgnored, b.prefix)
+	}
+	return nil
+}
+
+// sendExemptAndOther feeds a scan, a login and a brute force from each source.
+func sendExemptAndOther(t *testing.T, r *rig, srcs ...netip.Addr) {
+	for _, src := range srcs {
+		r.e.Scan(scanFrom(src))
+		en, _ := sshmon.ParseMessage("Accepted publickey for alice from " + src.String() + " port 5000 ssh2")
+		en.Time = time.Now()
+		r.e.SSH(sshmon.Finding{Kind: sshmon.FindLogin, Entry: en})
+		fail := failure(t, "Failed password for root from "+src.String()+" port 5001 ssh2")
+		fail.Kind, fail.Failures, fail.Since = sshmon.FindBruteforce, 10, time.Now()
+		r.e.SSH(fail)
+	}
+	time.Sleep(300 * time.Millisecond)
+}
+
+func (r *recorder) sentAbout(src netip.Addr) map[event.Kind]bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := map[event.Kind]bool{}
+	for i, s := range r.sources {
+		if s == src.String() {
+			out[r.kinds[i]] = true
+		}
+	}
+	return out
+}
+
+// A ban backend's exemptions stop its bans only. Stock CrowdSec whitelists and
+// common ignoreip settings cover whole private ranges, so silencing them would
+// hide a LAN host that brute-forces its way in. The other backends still ban.
+func TestBackendExemptionsStopBansOnly(t *testing.T) {
+	exempt := netip.MustParseAddr("192.0.2.10")
+	r := newRig(t, filepath.Join(t.TempDir(), "events.jsonl"), fuCfg, func(o *Options) {
+		o.NotifyLogins = true
+		o.Ban = ban.NewManager(time.Hour, time.Hour, exemptBackend{netip.MustParsePrefix("192.0.2.0/24")}, fakeBackend{name: "cmd"})
+		o.BanOn = map[event.Kind]bool{event.ScanReport: true, event.SSHBruteforce: true}
+		o.BanMin = event.Medium
+	})
+	r.start()
+	sendExemptAndOther(t, r, exempt)
+	got := r.stop()
+
+	sent := r.rec.sentAbout(exempt)
+	for _, k := range []event.Kind{event.ScanReport, event.SSHLogin, event.SSHBruteforce} {
+		if !sent[k] {
+			t.Errorf("%s from %s not notified: %v", k, exempt, r.rec.kinds)
+		}
+	}
+	reports := ofKind(got, event.ScanReport)
+	if len(reports) != 1 {
+		t.Fatalf("scan reports %v", kinds(got))
+	}
+	acts := strings.Join(reports[0].Actions, " | ")
+	if acts != "not banned: ignored by jail (ignoreip 192.0.2.0/24) | banned via cmd" {
+		t.Errorf("actions %q", acts)
+	}
+	for _, ev := range got {
+		if strings.Contains(strings.Join(ev.Actions, " "), "not notified") {
+			t.Errorf("%s: %q", ev.Kind, ev.Actions)
+		}
+	}
+}
+
+// The allowlist silences a source's routine events but never its logins: a
+// trusted network can still hold a compromised host.
+func TestAllowlistSilencesAllButLogins(t *testing.T) {
+	trusted := netip.MustParseAddr("192.0.2.10")
+	other := netip.MustParseAddr("203.0.113.9")
+	r := newRig(t, filepath.Join(t.TempDir(), "events.jsonl"), fuCfg, func(o *Options) {
+		o.NotifyLogins = true
+		o.Trusted = func(a netip.Addr) bool { return a == trusted }
+	})
+	r.start()
+	sendExemptAndOther(t, r, trusted, other)
+	got := r.stop()
+
+	if sent := r.rec.sentAbout(trusted); !sent[event.SSHLogin] || sent[event.SSHBruteforce] || sent[event.ScanReport] {
+		t.Errorf("notified about %s: %v, want the login only", trusted, sent)
+	}
+	if sent := r.rec.sentAbout(other); !sent[event.ScanReport] || !sent[event.SSHLogin] || !sent[event.SSHBruteforce] {
+		t.Errorf("notified about %s: %v, want scan, login and brute force", other, sent)
+	}
+	var brute bool
+	for _, ev := range got {
+		if ev.Source != trusted.String() {
+			continue
+		}
+		acts := strings.Join(ev.Actions, " | ")
+		switch ev.Kind {
+		case event.SSHBruteforce:
+			brute = true
+			if !strings.Contains(acts, "not notified: in allowlist") {
+				t.Errorf("brute force actions %q", acts)
+			}
+		case event.SSHLogin:
+			if strings.Contains(acts, "not notified") {
+				t.Errorf("login actions %q", acts)
+			}
+		}
+	}
+	if !brute {
+		t.Errorf("brute force from %s not stored: %v", trusted, kinds(got))
+	}
+
+	e := New(Options{Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Trusted: func(netip.Addr) bool { return true }})
+	if e.silenced(&event.Event{Kind: event.ScanFollowup, Severity: event.Critical, Source: trusted.String()}) {
+		t.Error("a critical event from the allowlist was silenced")
 	}
 }
