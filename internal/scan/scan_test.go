@@ -37,10 +37,16 @@ type sim struct {
 	tr      *Tracker
 	reports []*Report
 	seq     uint32
+	// conns holds each SYN-ACK's sequence number and the bytes its sender
+	// sent after it, keyed by (responder, initiator), so the initiator's
+	// ACKs acknowledge them as a real stack's do.
+	conns map[[2]netip.AddrPort]*simConn
 }
 
+type simConn struct{ isn, sent uint32 }
+
 func newSim(t *testing.T, local bool) *sim {
-	s := &sim{t: t, now: t0, seq: 1000}
+	s := &sim{t: t, now: t0, seq: 1000, conns: map[[2]netip.AddrPort]*simConn{}}
 	var isLocal func(netip.Addr) bool
 	if local {
 		isLocal = func(a netip.Addr) bool { return a == host }
@@ -59,6 +65,16 @@ func (s *sim) tcp(src netip.Addr, sport uint16, dst netip.Addr, dport uint16, fl
 	}
 	if payload != "" {
 		p.Payload = []byte(payload)
+	}
+	from, to := netip.AddrPortFrom(src, sport), netip.AddrPortFrom(dst, dport)
+	switch {
+	case flags&(packet.SYN|packet.ACK) == packet.SYN|packet.ACK:
+		s.conns[[2]netip.AddrPort{from, to}] = &simConn{isn: s.seq}
+	case s.conns[[2]netip.AddrPort{from, to}] != nil:
+		s.conns[[2]netip.AddrPort{from, to}].sent += uint32(len(payload))
+	}
+	if c := s.conns[[2]netip.AddrPort{to, from}]; c != nil && flags&packet.ACK != 0 {
+		p.TCP.Ack = c.isn + 1 + c.sent
 	}
 	s.tr.Handle(p)
 }
@@ -435,5 +451,71 @@ func TestLatencyFormat(t *testing.T) {
 		if got := latency(d); got != want {
 			t.Errorf("latency(%v) = %s, want %s", d, got, want)
 		}
+	}
+}
+
+// forge sends what an attacker who spoofs src can: a SYN, then an ACK with
+// data that guesses this host's sequence number wrong.
+func (s *sim) forge(src netip.Addr, sport, port uint16, req string) {
+	s.tcp(src, sport, host, port, packet.SYN, 64240, 52, linuxSynOpts, "")
+	s.tcp(host, port, src, sport, packet.SYN|packet.ACK, 65160, 64, linuxSynOpts, "")
+	s.seq++
+	s.tr.Handle(&packet.Packet{
+		Time: s.now, Src: src, Dst: host, TTL: 52, Proto: packet.ProtoTCP, SrcPort: sport, DstPort: port,
+		TCP:     &packet.TCP{Flags: packet.PSH | packet.ACK, Seq: s.seq, Ack: 12345, Window: 502},
+		Payload: []byte(req),
+	})
+}
+
+// Without the SYN-ACK a forged source cannot acknowledge it: its data is not
+// held or inspected, and its report says no handshake proved the address.
+func TestForgedFlowsHoldNoData(t *testing.T) {
+	const nse = "GET /robots.txt HTTP/1.1\r\nUser-Agent: Mozilla/5.0 (compatible; Nmap Scripting Engine; https://nmap.org/book/nse.html)\r\n\r\n"
+	s := newSim(t, true)
+	for i := range 12 {
+		s.forge(attacker, uint16(47000+i), uint16(8000+i), nse)
+	}
+	for _, f := range s.tr.tcp {
+		if len(f.client) > 0 || f.established {
+			t.Fatalf("forged flow %v holds %d bytes, established %v", f.key, len(f.client), f.established)
+		}
+	}
+	r := s.final()
+	if r.Handshake || len(r.ScriptProbes) > 0 || len(r.Requests) > 0 {
+		t.Errorf("handshake=%v scripts=%v requests=%v", r.Handshake, r.ScriptProbes, r.Requests)
+	}
+
+	s = newSim(t, true)
+	for i := range 12 {
+		s.connect(attacker, uint16(47000+i), uint16(8000+i), nse)
+	}
+	if r := s.final(); !r.Handshake || len(r.ScriptProbes) == 0 {
+		t.Errorf("real connections: handshake=%v scripts=%v", r.Handshake, r.ScriptProbes)
+	}
+}
+
+func TestBufferedFlowDataIsBounded(t *testing.T) {
+	s := newSim(t, true)
+	s.tr.cfg.MaxBuffered = 8 << 10
+	chunk := strings.Repeat("x", 600)
+	for i := range 40 {
+		src := netip.AddrFrom4([4]byte{203, 0, 113, byte(i)})
+		s.connect(src, 40000, 80, chunk+chunk)
+		s.tcp(host, 80, src, 40000, packet.PSH|packet.ACK, 510, 64, nil, chunk)
+	}
+	if s.tr.buffered > 8<<10 {
+		t.Fatalf("%d bytes buffered", s.tr.buffered)
+	}
+	held := 0
+	for _, f := range s.tr.tcp {
+		held += len(f.client) + len(f.server)
+	}
+	if held > 8<<10 || held == 0 {
+		t.Fatalf("flows hold %d bytes", held)
+	}
+	s.step(time.Hour)
+	s.tr.Tick(s.now)
+	if s.tr.buffered != 0 {
+		t.Errorf("%d bytes counted after the flows expired", s.tr.buffered)
 	}
 }

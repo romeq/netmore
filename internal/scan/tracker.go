@@ -29,6 +29,9 @@ type Config struct {
 	// session holds at most maxSessionRecords. Sources can be spoofed, so
 	// without a cap a flood of probes would exhaust memory.
 	MaxRecords int
+	// MaxBuffered caps the client and server bytes all TCP flows hold for
+	// inspection, at most maxFlowData each.
+	MaxBuffered int
 	// AlertDelay holds the early alert briefly so the host's replies to the
 	// probes that triggered it are included.
 	AlertDelay time.Duration
@@ -47,6 +50,7 @@ func DefaultConfig() Config {
 		MaxSessions:       100000,
 		MaxFlows:          500000,
 		MaxRecords:        1 << 20,
+		MaxBuffered:       64 << 20,
 		AlertDelay:        time.Second,
 	}
 }
@@ -82,26 +86,42 @@ type flow struct {
 	synAckAt  time.Time
 	gotSynAck bool
 	clientAck bool
-	stray     bool
-	closed    bool
-	closedAt  time.Time
-	client    []byte
-	server    []byte
-	matched   uint64
-	inspected bool
+	// isn is this host's initial sequence number from its SYN-ACK, and sent
+	// the payload bytes it sent after it. An initiator that acknowledges
+	// them received the SYN-ACK, so its address is real (established).
+	isn         uint32
+	sent        uint32
+	established bool
+	stray       bool
+	closed      bool
+	closedAt    time.Time
+	client      []byte
+	server      []byte
+	matched     uint64
+	inspected   bool
 }
 
 const maxFlowData = 1024
 
-func (f *flow) addClient(b []byte) {
-	if n := maxFlowData - len(f.client); n > 0 {
-		f.client = append(f.client, b[:min(n, len(b))]...)
+// buffer appends b to a flow's client or server bytes within maxFlowData and
+// the tracker's MaxBuffered. gcFlows recounts what the flows hold.
+func (t *Tracker) buffer(dst *[]byte, b []byte) {
+	if n := min(maxFlowData-len(*dst), len(b), t.cfg.MaxBuffered-t.buffered); n > 0 {
+		*dst = append(*dst, b[:n]...)
+		t.buffered += n
 	}
 }
 
-func (f *flow) addServer(b []byte) {
-	if n := maxFlowData - len(f.server); n > 0 {
-		f.server = append(f.server, b[:min(n, len(b))]...)
+// acknowledges reports whether p, from f's initiator, acknowledges this
+// host's SYN-ACK or data after it.
+func (f *flow) acknowledges(p *packet.Packet) bool {
+	return p.TCP.Flags&packet.ACK != 0 && f.gotSynAck && p.TCP.Ack-(f.isn+1) <= f.sent
+}
+
+func (t *Tracker) establish(f *flow) {
+	if !f.established {
+		f.established = true
+		f.sess.handshakes++
 	}
 }
 
@@ -137,6 +157,7 @@ type Tracker struct {
 	icmp     map[icmpKey]*icmpProbe
 	recent   []*Session
 	records  int // targets and records held by live sessions
+	buffered int // flow bytes held, an overestimate between gcFlows
 	now      time.Time
 	lastGC   time.Time
 	// When a full table last forced a flow collection or an eviction; they
@@ -189,6 +210,9 @@ func NewTracker(cfg Config, isLocal, skip func(netip.Addr) bool, emit func(*Repo
 	}
 	if cfg.MaxRecords <= 0 {
 		cfg.MaxRecords = d.MaxRecords
+	}
+	if cfg.MaxBuffered <= 0 {
+		cfg.MaxBuffered = d.MaxBuffered
 	}
 	if cfg.AlertDelay <= 0 {
 		cfg.AlertDelay = d.AlertDelay
@@ -566,12 +590,16 @@ func (t *Tracker) tcpInitiator(f *flow, p *packet.Packet) {
 	}
 	if fl&packet.ACK != 0 && f.gotSynAck && !f.clientAck {
 		f.clientAck = true
-		s.fullOpen++
 		s.stackTTL[p.TTL]++
 		f.tg.rtt(p.Time.Sub(f.synAckAt))
 	}
-	if len(p.Payload) > 0 {
-		f.addClient(p.Payload)
+	if f.acknowledges(p) {
+		t.establish(f)
+	}
+	// A forged source cannot complete the handshake, so whatever it sends
+	// after its SYN is not held.
+	if len(p.Payload) > 0 && f.established {
+		t.buffer(&f.client, p.Payload)
 		t.inspectClient(f)
 	}
 	if fl&packet.FIN != 0 {
@@ -611,6 +639,7 @@ func (t *Tracker) tcpResponder(f *flow, p *packet.Packet) {
 	case fl&packet.SYN != 0 && fl&packet.ACK != 0:
 		f.gotSynAck = true
 		f.synAckAt = p.Time
+		f.isn = p.TCP.Seq
 		if f.kind == flowProbe {
 			f.rec.respond(RespSynAck, "syn-ack", p.TCP.Window)
 			s.confirm(f.tg, f.rec)
@@ -630,7 +659,10 @@ func (t *Tracker) tcpResponder(f *flow, p *packet.Packet) {
 			return
 		}
 		if len(p.Payload) > 0 && f.gotSynAck {
-			f.addServer(p.Payload)
+			// The kernel sends data only once the handshake completed.
+			f.sent += uint32(len(p.Payload))
+			t.establish(f)
+			t.buffer(&f.server, p.Payload)
 			f.tg.service(portKey{packet.ProtoTCP, f.key.b.Port()}, parseBanner(f.server))
 		}
 	}
@@ -992,10 +1024,13 @@ func (t *Tracker) gcFlows() {
 		}
 		return t.now.Sub(f.last) > idle
 	}
+	t.buffered = 0
 	for k, f := range t.tcp {
 		if stale(f, t.cfg.FlowIdle) {
 			delete(t.tcp, k)
+			continue
 		}
+		t.buffered += len(f.client) + len(f.server)
 	}
 	for k, f := range t.udp {
 		if stale(f, 2*time.Minute) {

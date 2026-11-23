@@ -39,8 +39,11 @@ type Report struct {
 	Path           PathInfo           `json:"path"`
 	Traceroute     bool               `json:"traceroute,omitempty"`
 	Decoys         []netip.Addr       `json:"decoys,omitempty"`
-	Notes          []string           `json:"notes,omitempty"`
-	Output         string             `json:"output"`
+	// Handshake is true once the source completed a TCP handshake with this
+	// host, which proves its address; any other probe can be forged.
+	Handshake bool     `json:"handshake,omitempty"`
+	Notes     []string `json:"notes,omitempty"`
+	Output    string   `json:"output"`
 }
 
 type TechniqueSummary struct {
@@ -175,6 +178,7 @@ func (t *Tracker) build(s *Session, final bool) *Report {
 		Start:     s.first,
 		End:       s.last,
 		Probes:    s.probes,
+		Handshake: s.handshakes > 0,
 	}
 
 	excluded := map[*record]bool{}

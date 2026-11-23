@@ -233,7 +233,7 @@ type Session struct {
 	discovery   map[string]*discovery
 	followups   int
 	halfOpen    int
-	fullOpen    int
+	handshakes  int // connections whose initiator acknowledged this host's SYN-ACK
 	traceroute  int
 	records     int  // targets and records charged to the tracker's budget
 	capped      bool // the budget ran out: some probes have no port record
