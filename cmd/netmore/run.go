@@ -44,6 +44,11 @@ func loadConfig(fs *flag.FlagSet, path string) (*config.Config, error) {
 			explicit = true
 		}
 	})
+	if path != "" {
+		if err := config.LoadEnvFile(config.EnvFile(path)); err != nil {
+			return nil, err
+		}
+	}
 	return config.Load(path, explicit)
 }
 
