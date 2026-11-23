@@ -272,7 +272,10 @@ protocols, no tunnelled transport headers, bounded payloads, printable client te
   and Google Chat; a word joiner after `@` for Telegram, Matrix, Mattermost, Rocket.Chat
   and Zulip).
 - Requests time out after 15 seconds, at most 256 notifications wait in the queue, and a
-  cooldown per kind and source keeps one noisy source from flooding a phone.
+  cooldown per kind and source keeps one noisy source from flooding a phone. Forged
+  sources each get a cooldown of their own, so SSH logins and critical events have a
+  separate queue of 64 and delivery goroutine: a flood can fill the main queue without
+  delaying or dropping them. At most 10 000 sources are remembered for the cooldown.
 - `command` notifiers get the event as JSON on stdin and as `NETMORE_*` variables (NUL
   bytes removed); at most 512 bytes of their output are kept.
 - The CrowdSec client verifies TLS certificates unless `insecure_skip_verify` is set;

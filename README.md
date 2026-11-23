@@ -784,7 +784,10 @@ Without `compact`, a message carries the title, the summary (source/origin, tool
 equivalent command, exposed ports, actions taken) and, for scans, the nmap-style
 reconstruction, truncated to each platform's limit. A scan's in-progress alert is the
 exception: it carries only the source and the ban result, except on PagerDuty and
-Opsgenie, whose incident keeps the first event's body and so gets the full alert. Delivery is asynchronous with three attempts. Text the remote
+Opsgenie, whose incident keeps the first event's body and so gets the full alert. Delivery
+is asynchronous with three attempts. SSH logins and critical events have their own queue and
+are delivered first, so a flood of other events (for example from forged scanners, each with
+its own cooldown) cannot delay or drop them. Text the remote
 side chose (user names, requests) cannot mention a channel: mention syntax is neutralised
 per platform. Redirects are followed only within the target's host (and from `http` to
 `https` there), since the request carries the target's token in its URL, headers or body.
