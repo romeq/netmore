@@ -138,16 +138,17 @@ func teamsDetails(details string) []any {
 		if strings.TrimSpace(l) == "" {
 			l = " "
 		}
-		items = append(items, map[string]any{"type": "TextBlock", "text": l, "fontType": "Monospace", "size": "Small", "spacing": "None"})
+		items = append(items, map[string]any{"type": "TextBlock", "text": noMarkup(l), "fontType": "Monospace", "size": "Small", "spacing": "None"})
 	}
 	return items
 }
 
 func (t *Teams) Send(ctx context.Context, m Message) error {
-	body := []any{map[string]any{"type": "TextBlock", "text": m.Title, "weight": "Bolder", "size": "Medium", "wrap": true, "color": teamsColor(m.Severity)}}
+	// TextBlocks render Markdown, the monospace detail lines too.
+	body := []any{map[string]any{"type": "TextBlock", "text": noMarkup(m.Title), "weight": "Bolder", "size": "Medium", "wrap": true, "color": teamsColor(m.Severity)}}
 	for _, line := range strings.Split(m.Body, "\n") {
 		if strings.TrimSpace(line) != "" {
-			body = append(body, map[string]any{"type": "TextBlock", "text": line, "wrap": true, "spacing": "Small"})
+			body = append(body, map[string]any{"type": "TextBlock", "text": noMarkup(line), "wrap": true, "spacing": "Small"})
 		}
 	}
 	if m.Details != "" {
@@ -187,7 +188,7 @@ type ChatWebhook struct {
 func (w *ChatWebhook) Name() string { return w.name }
 
 func (w *ChatWebhook) Send(ctx context.Context, m Message) error {
-	payload := map[string]string{"text": compose(w.Bold+w.Defang(m.Title)+w.Bold+"\n"+w.Defang(m.Body), w.Defang(m.Details), w.Limit, "```")}
+	payload := map[string]string{"text": compose(w.Bold+noMarkup(w.Defang(m.Title))+w.Bold+"\n"+noMarkup(w.Defang(m.Body)), w.Defang(m.Details), w.Limit, "```")}
 	if w.Channel != "" {
 		payload["channel"] = w.Channel
 	}
@@ -228,7 +229,7 @@ func (z *Zulip) Name() string { return z.name }
 
 func (z *Zulip) Send(ctx context.Context, m Message) error {
 	form := url.Values{}
-	form.Set("content", compose("**"+noMentions(m.Title)+"**\n"+noMentions(m.Body), noMentions(m.Details), 10000, "```"))
+	form.Set("content", compose("**"+noMarkup(noMentions(m.Title))+"**\n"+noMarkup(noMentions(m.Body)), noMentions(m.Details), 10000, "```"))
 	if z.Channel != "" {
 		form.Set("type", "stream")
 		form.Set("to", z.Channel)

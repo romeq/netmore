@@ -114,6 +114,7 @@ notify:
     # - type: email
     #   smtp_host: smtp.example.com
     #   smtp_port: 587                 # 465 = implicit TLS
+    #   starttls: true                 # false sends without encryption
     #   username: alerts@example.com
     #   password: ${SMTP_PASSWORD}
     #   from: alerts@example.com

@@ -749,7 +749,7 @@ notify:
 | `discord` | `url` | webhook (2000-character limit respected) |
 | `telegram` | `token`, `chat_id` | HTML message with `<pre>` block |
 | `gotify` | `url`, `token` | Markdown display extra |
-| `email` | `smtp_host`, `from`, `to` | port 587 STARTTLS by default, 465 implicit TLS, `username`/`password` |
+| `email` | `smtp_host`, `from`, `to` | port 587 STARTTLS by default, 465 implicit TLS, `username`/`password`; a server that does not offer STARTTLS is refused (anyone on the path can strip it), except on `localhost`; `starttls: false` sends without encryption |
 | `pushover` | `token` (application), `user_key` | priority 1 for critical, −1 below medium; monospace when a reconstruction is attached; optional `device` |
 | `pushbullet` | `token` (access token) | note push; optional `device` (device iden) or `channel` (channel tag) |
 | `signal` | `url`, `from`, `to` | through a [signal-cli-rest-api](https://github.com/bbernhard/signal-cli-rest-api) server; `to` takes numbers and `group.…` IDs |
@@ -789,7 +789,10 @@ is asynchronous with three attempts. SSH logins and critical events have their o
 are delivered first, so a flood of other events (for example from forged scanners, each with
 its own cooldown) cannot delay or drop them. Text the remote
 side chose (user names, requests) cannot mention a channel: mention syntax is neutralised
-per platform. Redirects are followed only within the target's host (and from `http` to
+per platform. On targets that render Markdown (ntfy, Gotify, Discord, Mattermost,
+Rocket.Chat, Zulip, Teams, Apprise with `markdown: true`) it cannot form a link or image
+either, or close the code block around the reconstruction: a word joiner goes into `](`,
+`][`, `]:`, after `<` and between backticks. Redirects are followed only within the target's host (and from `http` to
 `https` there), since the request carries the target's token in its URL, headers or body.
 
 For an address in `allowlist`, only `ssh_login` and critical events are sent. Its other

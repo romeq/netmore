@@ -453,6 +453,9 @@ func compose(body, details string, limit int, fence string) string {
 	if fence != "" {
 		open, closing = "\n\n"+fence+"\n", "\n"+fence
 	}
+	if fence != "" {
+		details = codeSafe(details)
+	}
 	room := limit - len(body) - len(open) - len(closing)
 	if room < 200 {
 		return Truncate(body, limit)

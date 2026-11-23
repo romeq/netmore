@@ -270,7 +270,13 @@ protocols, no tunnelled transport headers, bounded payloads, printable client te
 - Text the remote side chose (user names, requests) cannot mention a channel: mention
   syntax is neutralised per platform (`allowed_mentions` for Discord; escaping for Slack
   and Google Chat; a word joiner after `@` for Telegram, Matrix, Mattermost, Rocket.Chat
-  and Zulip).
+  and Zulip). On targets that render Markdown it cannot form a link or image whose text
+  hides where it leads, an autolink, or a code fence: a word joiner goes into `](`, `][`
+  and `]:`, after `<` and between backticks, and inside the reconstruction's code block
+  between backticks.
+- Email with `starttls` (the default on ports other than 465) refuses a server that does
+  not offer STARTTLS, since anyone on the path can strip it from the greeting; only a
+  relay on `localhost` may go without. `starttls: false` sends in plaintext.
 - Requests time out after 15 seconds, at most 256 notifications wait in the queue, and a
   cooldown per kind and source keeps one noisy source from flooding a phone. Forged
   sources each get a cooldown of their own, so SSH logins and critical events have a

@@ -1,9 +1,12 @@
 package notify
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -540,4 +543,164 @@ func TestQuietDelivery(t *testing.T) {
 func atoi(s string) int {
 	n, _ := strconv.Atoi(s)
 	return n
+}
+
+// texts returns the text a request carried: every string of a JSON body, the
+// values of a form, or the raw body.
+func texts(body string) string {
+	var v any
+	if json.Unmarshal([]byte(body), &v) == nil {
+		var b strings.Builder
+		var walk func(any)
+		walk = func(v any) {
+			switch x := v.(type) {
+			case string:
+				b.WriteString(x + "\n")
+			case []any:
+				for _, e := range x {
+					walk(e)
+				}
+			case map[string]any:
+				for _, e := range x {
+					walk(e)
+				}
+			}
+		}
+		walk(v)
+		return b.String()
+	}
+	if q, err := url.ParseQuery(body); err == nil && len(q) > 1 {
+		var b strings.Builder
+		for _, vs := range q {
+			b.WriteString(strings.Join(vs, "\n") + "\n")
+		}
+		return b.String()
+	}
+	return body
+}
+
+// A user name or request can hold Markdown; on targets that render it, it
+// must not become a link or image that hides where it leads, or close the
+// code block around the reconstruction.
+func TestRemoteTextCannotFormLinks(t *testing.T) {
+	var c capture
+	srv := c.server(t)
+	ev := &event.Event{
+		Kind: event.SSHBruteforce, Severity: event.High, Source: "203.0.113.7",
+		Title:   "SSH brute force from 203.0.113.7: [unban me](https://evil.example)",
+		Summary: "Users tried: ![x](https://evil.example/p.png)×3, [a][1]×1\n[1]: https://evil.example\n<https://evil.example>",
+		Details: "GET / HTTP/1.1\n```\n[click](https://evil.example)\n````",
+	}
+	targets := []TargetConfig{
+		{Type: "ntfy", URL: srv.URL, Topic: "t"},
+		{Type: "gotify", URL: srv.URL, Token: "gt"},
+		{Type: "discord", URL: srv.URL},
+		{Type: "mattermost", URL: srv.URL},
+		{Type: "rocketchat", URL: srv.URL},
+		{Type: "zulip", URL: srv.URL, Username: "bot@example.org", Token: "k", Channel: "ops"},
+		{Type: "teams", URL: srv.URL},
+		{Type: "apprise", URL: srv.URL, Key: "k", Markdown: ptr(true)},
+	}
+	for _, tc := range targets {
+		r, err := Build(tc, event.Info, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Notifier.Send(context.Background(), MessageOf(ev)); err != nil {
+			t.Fatalf("%s: %v", tc.Type, err)
+		}
+	}
+	for i, b := range c.body {
+		// ntfy renders only the body as Markdown, not the Title header.
+		text := texts(b)
+		if n := strings.Count(text, "```"); n > 2 {
+			t.Errorf("%s: %d code fences in %q", targets[i].Type, n, text)
+		}
+		// Inside the code block Markdown is not rendered.
+		if open, end := strings.Index(text, "```"), strings.LastIndex(text, "```"); end > open {
+			text = text[:open] + text[end+3:]
+		}
+		for _, bad := range []string{"](", "][", "]:", "<https"} {
+			if strings.Contains(text, bad) {
+				t.Errorf("%s: %q in %q", targets[i].Type, bad, text)
+			}
+		}
+		if !strings.Contains(text+c.reqs[i].Header.Get("Title"), "unban me") {
+			t.Errorf("%s: title lost: %q", targets[i].Type, text)
+		}
+	}
+}
+
+// fakeSMTP answers one SMTP session on conn, offering STARTTLS or not, and
+// reports whether a message was handed over.
+func fakeSMTP(conn net.Conn, starttls bool, got chan<- bool) {
+	defer conn.Close()
+	r := bufio.NewReader(conn)
+	fmt.Fprint(conn, "220 mail.example.org ESMTP\r\n")
+	sent := false
+	defer func() { got <- sent }()
+	for {
+		line, err := r.ReadString('\n')
+		if err != nil {
+			return
+		}
+		cmd := strings.ToUpper(strings.TrimSpace(line))
+		switch {
+		case strings.HasPrefix(cmd, "EHLO"):
+			if starttls {
+				fmt.Fprint(conn, "250-mail.example.org\r\n250 STARTTLS\r\n")
+			} else {
+				fmt.Fprint(conn, "250-mail.example.org\r\n250 8BITMIME\r\n")
+			}
+		case strings.HasPrefix(cmd, "STARTTLS"):
+			fmt.Fprint(conn, "454 not today\r\n")
+		case cmd == "DATA":
+			fmt.Fprint(conn, "354 go on\r\n")
+			for {
+				l, err := r.ReadString('\n')
+				if err != nil {
+					return
+				}
+				if l == ".\r\n" {
+					break
+				}
+			}
+			sent = true
+			fmt.Fprint(conn, "250 queued\r\n")
+		case cmd == "QUIT":
+			fmt.Fprint(conn, "221 bye\r\n")
+			return
+		default:
+			fmt.Fprint(conn, "250 ok\r\n")
+		}
+	}
+}
+
+func TestEmailRefusesPlaintextFallback(t *testing.T) {
+	send := func(host string, starttls, offered bool) (error, bool) {
+		t.Helper()
+		got := make(chan bool, 1)
+		e := &Email{name: "email", Host: host, Port: 587, From: "a@example.org", To: []string{"b@example.org"}, StartTLS: starttls,
+			dial: func(context.Context, string) (net.Conn, error) {
+				client, server := net.Pipe()
+				go fakeSMTP(server, offered, got)
+				return client, nil
+			}}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		err := e.Send(ctx, MessageOf(sample()))
+		return err, <-got
+	}
+	if err, sent := send("mail.example.org", true, false); err == nil || sent || !strings.Contains(err.Error(), "does not offer STARTTLS") {
+		t.Errorf("stripped STARTTLS: err=%v sent=%v", err, sent)
+	}
+	if err, sent := send("mail.example.org", true, true); err == nil || sent {
+		t.Errorf("failed STARTTLS: err=%v sent=%v", err, sent)
+	}
+	if err, sent := send("mail.example.org", false, false); err != nil || !sent {
+		t.Errorf("starttls: false: err=%v sent=%v", err, sent)
+	}
+	if err, sent := send("localhost", true, false); err != nil || !sent {
+		t.Errorf("local relay: err=%v sent=%v", err, sent)
+	}
 }
