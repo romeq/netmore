@@ -202,9 +202,10 @@ resolve back. Their return alerts and verdicts are low unless they try to log in
 your logs such as `censys-scanner.com` or `binaryedge.ninja`. With `origin.reverse_dns:
 false`, only AS numbers are used.
 
-**Watch first, ban later.** By default scanners are banned on sight (`ban.on` includes
-`scan_alert`), so you see that they came back, not what they would have tried. To see it,
-ban on the return instead; the scanner then gets one attempt before the ban:
+**Watch first, ban later.** By default a scanner is banned when its scan ends (`ban.on`
+includes `scan_report`), if it completed a TCP handshake (see [Banning](#banning)), so you
+see that it came back, not what it would have tried. To see it, ban on the return
+instead; the scanner then gets one attempt before the ban:
 
 ```yaml
 ban:
@@ -396,16 +397,33 @@ running, and `systemctl status netmore` shows what NetMore is doing:
 ### Banning
 
 NetMore does not manage firewall rules itself: it asks the blocking system the host
-already runs. Bans are triggered by the event kinds in `ban.on` (default `scan_alert`,
-`scan_report`, `ssh_bruteforce`) at or above `ban.min_severity` (default `medium`) and go
-to every enabled backend. Successful logins never cause bans. Addresses in `allowlist`,
-the host's own addresses, loopback and addresses that name no host (`0.0.0.0`, `::`,
-multicast, `255.255.255.255`) are never banned, and neither are addresses the
-backend's own admin settings exempt: the netmore jail's `ignoreip` and CrowdSec's parser
-whitelists (both are otherwise bypassed by direct ban requests). These backend exemptions
-stop that backend's ban only: the other backends still ban, and the events are notified
-as usual. (`fail2ban.on`,
-`fail2ban.min_severity` and `fail2ban.recheck` from earlier versions still work.)
+already runs. Bans are triggered by the event kinds in `ban.on` (default `scan_report`,
+`ssh_bruteforce`; add `scan_alert` to ban while a scan is still running) at or above
+`ban.min_severity` (default `medium`) and go to every enabled backend. Successful logins
+never cause bans.
+
+A raw probe can carry any source address, so three forged SYN packets would otherwise
+ban whatever address they name (your router, your resolver, you) and, with
+`crowdsec.share`, report it to CrowdSec. With `ban.require_handshake` (the default) a
+scanner is banned only once it completed a TCP handshake with this host, acknowledging
+the host's SYN-ACK, which a forged address cannot do. Connect scans (`-sT`), version
+detection and NSE complete handshakes; plain `-sS`, `-sF`, `-sA` and `-sU` scans are
+reported with `not banned: no TCP handshake` but not banned. sshd logs only completed
+connections, so brute force always bans, and a scanner that comes back (`scan_return`) is
+banned for a connection that carried data or reached SSH.
+
+Addresses in `allowlist`, the host's own addresses, its gateways (every route's next hop)
+and DNS resolvers (`/etc/resolv.conf` and systemd-resolved's upstream servers, refreshed
+every minute), loopback and addresses that name no host (`0.0.0.0`, `::`, multicast,
+`255.255.255.255`) are never banned, and neither are addresses the backend's own admin
+settings exempt: the netmore jail's `ignoreip` and CrowdSec's parser whitelists (both are
+otherwise bypassed by direct ban requests). These backend exemptions stop that backend's
+ban only: the other backends still ban, and the events are notified as usual.
+
+Bans run beside detection, one at a time, so a slow backend never holds up capture or SSH
+alerts. An event waits up to 5 s for its ban and then goes out with `ban pending`; the
+`ban` event is stored once the backend answers. (`fail2ban.on`, `fail2ban.min_severity`
+and `fail2ban.recheck` from earlier versions still work.)
 
 #### fail2ban
 
@@ -687,7 +705,8 @@ The most important settings:
 | `notify.cooldown` | 10m | one notification per (kind, source) per cooldown; logins always sent |
 | `notify.scan_progress` | true | send a short alert when a scan starts; the report then arrives silently on targets that delivered it |
 | `notify.compact` | false | title and one line per notification, no reconstruction; `compact` on a target overrides it |
-| `ban.on`, `ban.min_severity` | scan and brute-force events, medium | which events ban their source (`scan_return` bans when a scanner comes back) |
+| `ban.on`, `ban.min_severity` | `scan_report`, `ssh_bruteforce`, medium | which events ban their source (`scan_return` bans when a scanner comes back) |
+| `ban.require_handshake` | true | ban a scanner only once it completed a TCP handshake, which a forged source cannot |
 | `fail2ban.enabled` | false | ban through fail2ban |
 | `crowdsec.enabled` | false | ban through a CrowdSec LAPI |
 | `ban.command` | – | ban by running a program (CSF, firewalld, ipset, …) |
@@ -847,11 +866,11 @@ and NetMore's report showed the same, delivered to a local ntfy server.
 - `-sW` is indistinguishable from `-sA` on the wire and is reported as ACK/Window.
 - Raw-packet probes can carry any source address, and only a completed handshake proves
   one. Idle scans (`-sI`) appear to come from the zombie host and decoys (`-D`) are grouped,
-  but any scan alert or report can name, and with `ban.on` ban, an innocent address. Put
-  the addresses you cannot afford to block (your own, monitoring, resolvers, upstream
-  routers) in `allowlist`, and on networks where this matters leave `scan_alert` and
-  `scan_report` out of `ban.on`. Packets tunnelled to the host (IP-in-IP, 6in4, 4in6) count
-  as their outer protocol: the inner source is never read.
+  but any scan alert or report can name an innocent address. Such scans are not banned
+  unless you set `ban.require_handshake: false`; then put the addresses you cannot afford
+  to block (monitoring, upstream routers, your office) in `allowlist`. Packets tunnelled to
+  the host (IP-in-IP, 6in4, 4in6) count as their outer protocol: the inner source is never
+  read.
 - `auth.log` and `secure` hold whatever any local user sends to syslog as `sshd`
   (`logger -t sshd …`), so on hosts with untrusted local users brute-force bans from these
   files can be forged; journald entries cannot (see above).

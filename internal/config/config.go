@@ -62,12 +62,15 @@ type FollowupIndexers struct {
 // backend does not have its own ban time (CrowdSec, command). The backends
 // are fail2ban, crowdsec and command.
 type Ban struct {
-	MinSeverity    string        `yaml:"min_severity"`
-	On             []string      `yaml:"on"`
-	Recheck        time.Duration `yaml:"recheck"`
-	Duration       time.Duration `yaml:"duration"`
-	Command        []string      `yaml:"command"`
-	CommandTimeout time.Duration `yaml:"command_timeout"`
+	MinSeverity string   `yaml:"min_severity"`
+	On          []string `yaml:"on"`
+	// RequireHandshake bans a scanner only once it completed a TCP
+	// handshake with this host; any other probe can carry a forged source.
+	RequireHandshake bool          `yaml:"require_handshake"`
+	Recheck          time.Duration `yaml:"recheck"`
+	Duration         time.Duration `yaml:"duration"`
+	Command          []string      `yaml:"command"`
+	CommandTimeout   time.Duration `yaml:"command_timeout"`
 }
 
 // Doctor checks the host for software and settings that stop NetMore from
@@ -170,7 +173,7 @@ func Default() *Config {
 		},
 		Store:    Store{Path: "/var/lib/netmore/events.jsonl"},
 		Notify:   Notify{MinSeverity: "medium", Cooldown: 10 * time.Minute, ScanProgress: true},
-		Ban:      Ban{Duration: 24 * time.Hour, CommandTimeout: 15 * time.Second},
+		Ban:      Ban{RequireHandshake: true, Duration: 24 * time.Hour, CommandTimeout: 15 * time.Second},
 		Fail2ban: Fail2ban{Config: jail.Config{Mode: "client", Jail: "netmore", Client: "fail2ban-client", LogPath: "/var/log/netmore/bans.log"}},
 		CrowdSec: crowdsec.Config{URL: "http://127.0.0.1:8080"},
 		Doctor:   Doctor{Enabled: true, Interval: time.Hour, Notify: true},
@@ -225,7 +228,7 @@ func (c *Config) resolveBan() {
 		c.Ban.On = c.Fail2ban.On
 	}
 	if c.Ban.On == nil {
-		c.Ban.On = []string{string(event.ScanAlert), string(event.ScanReport), string(event.SSHBruteforce)}
+		c.Ban.On = []string{string(event.ScanReport), string(event.SSHBruteforce)}
 	}
 	if c.Ban.Recheck <= 0 {
 		c.Ban.Recheck = c.Fail2ban.Recheck //nolint:staticcheck // still read for configs written before ban.recheck

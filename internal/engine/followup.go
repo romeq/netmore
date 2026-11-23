@@ -87,10 +87,15 @@ func (e *Engine) tick(ctx context.Context, now time.Time) {
 			e.storeFailures(ae)
 		}
 	}
-	if n := e.dropped.Load(); n > 0 && now.Sub(e.lastDropLog) >= time.Minute {
-		e.dropped.Add(-n)
-		e.lastDropLog = now
-		e.opt.Log.Warn("follow-up observations dropped: engine busy", "count", n)
+	if now.Sub(e.lastDropLog) >= time.Minute {
+		if n := e.dropped.Swap(0); n > 0 {
+			e.lastDropLog = now
+			e.opt.Log.Warn("follow-up observations dropped: engine busy", "count", n)
+		}
+		if n := e.droppedScans.Swap(0); n > 0 {
+			e.lastDropLog = now
+			e.opt.Log.Warn("scan reports dropped: engine busy", "count", n)
+		}
 	}
 }
 
@@ -187,8 +192,19 @@ func (e *Engine) returnAlert(ctx context.Context, a followup.Action) {
 		Origin:   a.Origin,
 		Followup: &event.Followup{What: a.What, Verdict: a.Line, Indexer: a.Indexer, ScanAt: a.ScanAt, Scan: scanOf(a), Entries: a.Report},
 	}
-	e.ban(ctx, ev, a.Addr, e.history(a.Addr))
-	e.publish(ev, true)
+	e.banThenPublish(ev, a.Addr, e.history(a.Addr), proven(a.Report), true)
+}
+
+// proven reports whether entries include a connection that completed a TCP
+// handshake: client data, an SSH session, or anything sshd logged.
+func proven(entries []event.Entry) bool {
+	for _, x := range entries {
+		switch x.Kind {
+		case event.EntryData, event.EntrySSHConn, event.EntrySSHLogin, event.EntrySSHFailures:
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Engine) verdict(a followup.Action) {

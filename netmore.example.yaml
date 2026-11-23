@@ -162,7 +162,14 @@ notify:
 # (fail2ban, crowdsec, command). Trusted and local addresses never are.
 ban:
   min_severity: medium
-  on: [scan_alert, scan_report, ssh_bruteforce]
+  # scan_alert bans while the scan runs, on the first few probes.
+  on: [scan_report, ssh_bruteforce]
+  # Ban a scanner only once it completed a TCP handshake with this host. Raw
+  # probes (-sS, -sF, -sU, ...) can carry any source address, so a forged
+  # scan could ban your router, your resolver or you. sshd logs only
+  # completed connections, so brute force always qualifies. The host's
+  # gateways and DNS resolvers are never banned either way.
+  require_handshake: true
   # Don't re-issue a ban for the same address within this interval.
   recheck: 10m
   # Ban length for CrowdSec and the command; fail2ban uses its jail's bantime.

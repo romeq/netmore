@@ -45,10 +45,10 @@ fail2ban:
 	if tg.Topic != "secret-topic" || tg.Token != "fallback" || tg.Type != "" {
 		t.Errorf("target %+v", tg)
 	}
-	if !c.Fail2ban.Enabled || c.Fail2ban.Mode != "log" || c.Fail2ban.Jail != "netmore" || len(c.Ban.On) != 3 {
+	if !c.Fail2ban.Enabled || c.Fail2ban.Mode != "log" || c.Fail2ban.Jail != "netmore" || !reflect.DeepEqual(c.Ban.On, []string{"scan_report", "ssh_bruteforce"}) {
 		t.Errorf("fail2ban %+v, ban %+v", c.Fail2ban, c.Ban)
 	}
-	if !c.BanEnabled() || c.Ban.Duration != 24*time.Hour || c.Ban.Recheck != 10*time.Minute || c.Ban.MinSeverity != "medium" {
+	if !c.BanEnabled() || c.Ban.Duration != 24*time.Hour || c.Ban.Recheck != 10*time.Minute || c.Ban.MinSeverity != "medium" || !c.Ban.RequireHandshake {
 		t.Errorf("ban %+v", c.Ban)
 	}
 }
@@ -143,7 +143,7 @@ func TestLegacyFail2banTriggers(t *testing.T) {
 		t.Error("no backend configured")
 	}
 	c = load("ban:\n  command: [csf, -td, \"{ip}\", \"{seconds}\"]\n")
-	if !c.BanEnabled() || len(c.Ban.On) != 3 {
+	if !c.BanEnabled() || len(c.Ban.On) != 2 {
 		t.Errorf("command backend: %+v", c.Ban)
 	}
 	path := filepath.Join(t.TempDir(), "bad.yaml")
