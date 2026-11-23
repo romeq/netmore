@@ -217,7 +217,11 @@ bans of at most 100 000 sources, for 24 hours.
   follower.
 - A link-local address loses its zone (`fe80::1%eth0`), so the allowlist and the host's
   own addresses still apply to it.
-- Per source, at most 4096 timestamps and 256 user names are kept.
+- At most 10 000 sources and 20 000 unfinished connections are tracked; when either is
+  full, the least recently active tenth is forgotten. Per source, at most 256 failure
+  timestamps (one per second) and 64 user names of at most 64 bytes are kept. Any local
+  user can write such lines to a syslog file, so without these caps a flood would exhaust
+  memory.
 
 **Other parsers.** `fail2ban-client -d` output is parsed with lists nested at most 32
 deep, since a stack overflow cannot be recovered. pcap and pcapng files are read by
