@@ -51,6 +51,7 @@ limit below; `sudo netmore doctor` in a shell does not.
 | `SystemCallArchitectures=native`, `SystemCallFilter=@system-service`, `SystemCallErrorNumber=EPERM` | an allow-list of system calls |
 | `UMask=0027`, `StateDirectoryMode=0750`, `LogsDirectoryMode=0750` | events, the ban log and doctor state are not world-readable |
 | `Type=notify`, `WatchdogSec=2min` | a capture pipeline that hangs is aborted and restarted |
+| `MemoryMax=1G`, `GOMEMLIMIT=800MiB` | a flood that a missed bound lets grow costs NetMore a restart, not the host its memory |
 
 Left out on purpose:
 

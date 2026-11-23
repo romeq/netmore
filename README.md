@@ -375,7 +375,8 @@ running, and `systemctl status netmore` shows what NetMore is doing:
   (`CAP_NET_RAW`, `CAP_NET_ADMIN`, and `CAP_DAC_READ_SEARCH` for auth logs owned by
   `syslog:adm`). The filesystem is read-only except `/var/lib/netmore`,
   `/var/log/netmore` and the fail2ban socket, `/etc/shadow` and `/etc/gshadow` are hidden,
-  and devices, IPC, kernel tunables, namespaces and system calls are restricted. `systemd-analyze security netmore` rates it 2.7 ("OK").
+  and devices, IPC, kernel tunables, namespaces and system calls are restricted. Memory
+  is capped at 1 GB (`MemoryMax=`). `systemd-analyze security netmore` rates it 2.7 ("OK").
   `fail2ban-client`, `journalctl`, `ban.command` and `command` notifiers run under the
   same limits; put overrides in `sudo systemctl edit netmore` (a drop-in, which upgrades
   never touch).
