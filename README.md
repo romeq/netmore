@@ -380,7 +380,10 @@ running, and `systemctl status netmore` shows what NetMore is doing:
   never touch).
 - **Environment.** `/etc/netmore/netmore.env` is read for `${VAR}` references in the
   config, e.g. `NTFY_TOKEN=…`. Keep it mode 0600: systemd reads it as root, and
-  `netmore doctor` warns when other users can read it or the config.
+  `netmore doctor` warns when other users can read it or the config. Commands run by
+  hand (`sudo netmore show`, `test-notify`, `check-config`) read the `netmore.env` next
+  to the config themselves, for variables not already set; they refuse one that another
+  user owns or can write.
 - **Stopping** flushes running scans as reports and delivers pending notifications
   (`TimeoutStopSec=30s`).
 - **Logs.** `/var/lib/netmore/events.jsonl` and `/var/log/netmore/bans.log` are rotated
@@ -664,8 +667,8 @@ boots systemd (LXC on Proxmox) is checked like a host.
 
 Everything is in one YAML file; [`netmore.example.yaml`](netmore.example.yaml) lists
 every key with its default. `${VAR}` and `${VAR:-default}` are expanded from the
-environment (the systemd unit reads `/etc/netmore/netmore.env`), so secrets need not be in
-the file. Unknown keys are rejected.
+environment and from the `netmore.env` next to the config (the systemd unit reads
+`/etc/netmore/netmore.env` too), so secrets need not be in the file. Unknown keys are rejected.
 
 The most important settings:
 
