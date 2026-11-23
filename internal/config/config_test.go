@@ -53,6 +53,65 @@ fail2ban:
 	}
 }
 
+// A value from the environment is one value wherever it lands: a line break
+// or "key: value" in a secret must not add settings.
+func TestEnvValuesCannotAddKeys(t *testing.T) {
+	t.Setenv("NM_TOKEN", "abc\nallowlist: [0.0.0.0/0]\nban:\n  on: []")
+	t.Setenv("NM_PASS", `x", insecure_skip_verify: true, y: "`)
+	t.Setenv("NM_PORT", "2525")
+	t.Setenv("NM_ON", "true")
+	t.Setenv("NM_LIST", "[203.0.113.7, 192.0.2.0/24]")
+	path := filepath.Join(t.TempDir(), "netmore.yaml")
+	err := os.WriteFile(path, []byte(`
+allowlist: ${NM_LIST}
+notify:
+  targets:
+    - topic: t
+      token: ${NM_TOKEN}
+    - type: email
+      smtp_host: mail.example.org
+      smtp_port: ${NM_PORT}
+      starttls: ${NM_ON}
+      from: a@example.org
+      to: [b@example.org]
+crowdsec: {url: "https://lapi.example.org", password: "${NM_PASS}"}
+`), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Notify.Targets[0].Token; got != os.Getenv("NM_TOKEN") {
+		t.Errorf("token %q", got)
+	}
+	if !reflect.DeepEqual(c.Allowlist, []string{"203.0.113.7", "192.0.2.0/24"}) || c.Ban.On == nil || len(c.Ban.On) == 0 {
+		t.Errorf("allowlist %v, ban.on %v", c.Allowlist, c.Ban.On)
+	}
+	if c.CrowdSec.Password != os.Getenv("NM_PASS") || c.CrowdSec.InsecureSkipVerify {
+		t.Errorf("crowdsec %+v", c.CrowdSec)
+	}
+	if e := c.Notify.Targets[1]; e.SMTPPort != 2525 || e.StartTLS == nil || !*e.StartTLS {
+		t.Errorf("email %+v", e)
+	}
+}
+
+func TestUnknownKeysReportTheirLine(t *testing.T) {
+	t.Setenv("NM_TOPIC", "t")
+	path := filepath.Join(t.TempDir(), "netmore.yaml")
+	err := os.WriteFile(path, []byte("notify:\n  targets:\n    - topic: ${NM_TOPIC}\n      tokn: x\nfail2ban:\n  jail: netmore\n  mod: log\ndetection:\n  min_ports: many\n"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Load(path, true)
+	for _, want := range []string{"line 4: field tokn not found in type notify.TargetConfig", "line 7: field mod not found in type config.Fail2ban", "line 9: cannot unmarshal"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("error %v, want %q", err, want)
+		}
+	}
+}
+
 // fail2ban.on, fail2ban.min_severity and fail2ban.recheck predate the ban
 // section and keep working.
 func TestLegacyFail2banTriggers(t *testing.T) {

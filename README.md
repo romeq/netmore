@@ -668,7 +668,10 @@ boots systemd (LXC on Proxmox) is checked like a host.
 Everything is in one YAML file; [`netmore.example.yaml`](netmore.example.yaml) lists
 every key with its default. `${VAR}` and `${VAR:-default}` are expanded from the
 environment and from the `netmore.env` next to the config (the systemd unit reads
-`/etc/netmore/netmore.env` too), so secrets need not be in the file. Unknown keys are rejected.
+`/etc/netmore/netmore.env` too), so secrets need not be in the file. They are expanded
+after the file is parsed, so a variable is always one value: a line break or `key: value`
+in a secret cannot add settings. A variable that is a whole list setting may hold a flow
+list, such as `NETMORE_INTERFACES='[eth0, eth1]'`. Unknown keys are rejected.
 
 The most important settings:
 

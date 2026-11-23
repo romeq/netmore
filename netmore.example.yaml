@@ -1,6 +1,7 @@
 # NetMore configuration. Every key is optional; values shown are defaults
 # unless marked "example". ${VAR} and ${VAR:-default} are expanded from the
-# environment, so secrets can live in /etc/netmore/netmore.env.
+# environment, so secrets can live in /etc/netmore/netmore.env. A variable is
+# always one value (a whole list setting may hold a flow list, [a, b]).
 
 # Name used in notifications (default: system hostname).
 # hostname: web1

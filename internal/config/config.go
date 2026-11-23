@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/netip"
 	"os"
-	"regexp"
 	"strings"
 	"time"
 
@@ -179,20 +178,6 @@ func Default() *Config {
 	}
 }
 
-var envRef = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}`)
-
-// expandEnv substitutes ${VAR} and ${VAR:-default}; a bare $ is left alone
-// so BPF expressions and passwords survive.
-func expandEnv(b []byte) []byte {
-	return envRef.ReplaceAllFunc(b, func(m []byte) []byte {
-		sub := envRef.FindSubmatch(m)
-		if v, ok := os.LookupEnv(string(sub[1])); ok && v != "" {
-			return []byte(v)
-		}
-		return sub[2]
-	})
-}
-
 // Load reads path over the defaults. A missing file is an error only when
 // required is true.
 func Load(path string, required bool) (*Config, error) {
@@ -201,10 +186,14 @@ func Load(path string, required bool) (*Config, error) {
 		b, err := os.ReadFile(path)
 		switch {
 		case err == nil:
-			dec := yaml.NewDecoder(bytes.NewReader(expandEnv(b)))
-			dec.KnownFields(true)
-			if err := dec.Decode(c); err != nil && !errors.Is(err, io.EOF) {
+			var doc yaml.Node
+			if err := yaml.NewDecoder(bytes.NewReader(b)).Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
 				return nil, fmt.Errorf("%s: %w", path, err)
+			}
+			if len(doc.Content) > 0 {
+				if err := decodeStrict(&doc, c); err != nil {
+					return nil, fmt.Errorf("%s: %w", path, err)
+				}
 			}
 		case errors.Is(err, os.ErrNotExist) && !required:
 		default:
