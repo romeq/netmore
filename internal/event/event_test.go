@@ -16,7 +16,9 @@ func TestReadAllRotated(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, id := range ids {
-			s.Append(&Event{ID: id, Time: time.Now(), Kind: Test})
+			if err := s.Append(&Event{ID: id, Time: time.Now(), Kind: Test}); err != nil {
+				t.Fatal(err)
+			}
 		}
 		s.Close()
 	}

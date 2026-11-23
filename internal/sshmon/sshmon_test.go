@@ -191,7 +191,7 @@ func TestUserNameCannotChooseTheAddress(t *testing.T) {
 }
 
 func TestClientTextIsMadeSafe(t *testing.T) {
-	e, ok := ParseMessage("Invalid user a\x1b]2;owned\x07b‮c\xff from 198.51.100.7 port 1")
+	e, ok := ParseMessage("Invalid user a\x1b]2;owned\x07b\u202ec\xff from 198.51.100.7 port 1")
 	if !ok || e.User != "a?]2;owned?b?c?" {
 		t.Fatalf("user %q", e.User)
 	}
@@ -332,7 +332,9 @@ func TestFollowJournalSurvivesHugeEntries(t *testing.T) {
 		t.Fatal("no entry")
 	}
 	cancel()
-	<-done
+	if err := <-done; err != nil {
+		t.Errorf("follower: %v", err)
+	}
 }
 
 func ofKind(fs []Finding, k Kind) []Finding {

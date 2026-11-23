@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"netmore/internal/packet"
+	"github.com/romeq/netmore/internal/packet"
 )
 
 type Report struct {
@@ -31,6 +31,7 @@ type Report struct {
 	ClientIdents   []string           `json:"client_idents,omitempty"`
 	Signatures     []string           `json:"signatures,omitempty"`
 	Command        string             `json:"command"`
+	Ports          string             `json:"ports,omitempty"`
 	Timing         string             `json:"timing,omitempty"`
 	Probes         int                `json:"probes"`
 	PortsProbed    int                `json:"ports_probed"`
@@ -297,6 +298,7 @@ func (t *Tracker) build(s *Session, final bool) *Report {
 	flag, desc := timing(s.probeTimes)
 	r.Timing = desc
 	r.Command = command(r, flag, tcpPorts, udpPorts)
+	r.Ports = targetedPorts(tcpPorts, udpPorts)
 	if final {
 		r.Decoys = t.decoys(s)
 	}
@@ -592,6 +594,31 @@ func portSpec(ports []uint16) (spec string, isDefault bool) {
 	return s, false
 }
 
+func portLabel(set map[uint16]bool) string {
+	spec, isDefault := portSpec(portList(set))
+	switch {
+	case isDefault:
+		return "top 1000"
+	case spec == "F":
+		return "top 100"
+	case spec == "-":
+		return "all"
+	}
+	return spec
+}
+
+func targetedPorts(tcp, udp map[uint16]bool) string {
+	switch {
+	case len(tcp) > 0 && len(udp) > 0:
+		return "tcp " + portLabel(tcp) + ", udp " + portLabel(udp)
+	case len(tcp) > 0:
+		return portLabel(tcp)
+	case len(udp) > 0:
+		return "udp " + portLabel(udp)
+	}
+	return ""
+}
+
 func command(r *Report, timingFlag string, tcp, udp map[uint16]bool) string {
 	args := []string{"nmap"}
 	for _, t := range r.Techniques {
@@ -642,7 +669,7 @@ func command(r *Report, timingFlag string, tcp, udp map[uint16]bool) string {
 	case len(tl) > 0:
 		ts, tdef := portSpec(tl)
 		us, udef := portSpec(ul)
-		if !(tdef && udef) {
+		if !tdef || !udef {
 			if ts == "" {
 				ts = "<top-1000>"
 			}

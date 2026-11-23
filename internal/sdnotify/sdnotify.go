@@ -108,7 +108,7 @@ func (n *Notifier) Watchdog(ctx context.Context, alive func() bool) {
 	defer t.Stop()
 	for {
 		if alive() {
-			n.send("WATCHDOG=1")
+			_ = n.send("WATCHDOG=1")
 		}
 		select {
 		case <-ctx.Done():

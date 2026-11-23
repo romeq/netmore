@@ -14,9 +14,9 @@ import (
 	"strings"
 	"time"
 
-	"netmore/internal/config"
-	"netmore/internal/doctor"
-	"netmore/internal/event"
+	"github.com/romeq/netmore/internal/config"
+	"github.com/romeq/netmore/internal/doctor"
+	"github.com/romeq/netmore/internal/event"
 )
 
 func cmdDoctor(args []string) error {
@@ -37,7 +37,9 @@ func cmdDoctor(args []string) error {
 		if fds == nil {
 			fds = []doctor.Finding{}
 		}
-		enc.Encode(fds)
+		if err := enc.Encode(fds); err != nil {
+			return err
+		}
 	} else {
 		doctor.Format(os.Stdout, fds)
 	}

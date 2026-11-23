@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"netmore/internal/notify"
+	"github.com/romeq/netmore/internal/notify"
 )
 
 type endpoint struct {

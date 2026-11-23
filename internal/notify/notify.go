@@ -15,7 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"netmore/internal/event"
+	"github.com/romeq/netmore/internal/event"
 )
 
 type Message struct {
@@ -25,6 +25,8 @@ type Message struct {
 	Severity event.Severity
 	Kind     event.Kind
 	Event    *event.Event
+	// Quiet asks the notifier to deliver without alerting, where it can.
+	Quiet bool
 }
 
 type Notifier interface {
@@ -43,6 +45,7 @@ type TargetConfig struct {
 	Username    string            `yaml:"username"`
 	Password    string            `yaml:"password"`
 	Markdown    *bool             `yaml:"markdown"`
+	Compact     *bool             `yaml:"compact"`
 	Click       string            `yaml:"click"`
 	Headers     map[string]string `yaml:"headers"`
 	ChatID      string            `yaml:"chat_id"`
@@ -74,6 +77,19 @@ type Route struct {
 	Notifier    Notifier
 	MinSeverity event.Severity
 	Kinds       map[event.Kind]bool
+	Compact     bool
+}
+
+// incidentNotifier marks notifiers that fold a scan's alert and report into
+// one incident, whose body is the first event's: they need the full alert.
+type incidentNotifier interface{ foldsIncidents() }
+
+func (r Route) message(e *event.Event) Message {
+	if r.Compact {
+		return CompactMessageOf(e)
+	}
+	_, incident := r.Notifier.(incidentNotifier)
+	return messageOf(e, !incident)
 }
 
 func (r Route) accepts(e *event.Event) bool {
@@ -151,8 +167,9 @@ func Types() []string {
 }
 
 // Build creates a notifier from its config. defaultMin applies when the
-// target does not set min_severity.
-func Build(c TargetConfig, defaultMin event.Severity) (Route, error) {
+// target does not set min_severity, and defaultCompact when it does not set
+// compact.
+func Build(c TargetConfig, defaultMin event.Severity, defaultCompact bool) (Route, error) {
 	typ := strings.ToLower(strings.TrimSpace(c.Type))
 	if typ == "" {
 		typ = "ntfy"
@@ -172,7 +189,10 @@ func Build(c TargetConfig, defaultMin event.Severity) (Route, error) {
 	if err != nil {
 		return Route{}, fmt.Errorf("%s: %w", typ, err)
 	}
-	r := Route{Notifier: n, MinSeverity: defaultMin}
+	r := Route{Notifier: n, MinSeverity: defaultMin, Compact: defaultCompact}
+	if c.Compact != nil {
+		r.Compact = *c.Compact
+	}
 	if c.MinSeverity != "" {
 		s, err := event.ParseSeverity(c.MinSeverity)
 		if err != nil {
@@ -198,11 +218,16 @@ type Dispatcher struct {
 	queue    chan *event.Event
 	mu       sync.Mutex
 	last     map[string]time.Time
-	wg       sync.WaitGroup
+	// alerted records the routes that delivered a scan_alert, so its report
+	// goes out quietly. Only deliver, on the Run goroutine, touches it.
+	alerted map[string]time.Time
 }
 
+// retryWaits are the waits before each delivery attempt; tests shorten it.
+var retryWaits = []time.Duration{0, 2 * time.Second, 10 * time.Second}
+
 func NewDispatcher(routes []Route, cooldown time.Duration, log *slog.Logger) *Dispatcher {
-	return &Dispatcher{routes: routes, cooldown: cooldown, log: log, queue: make(chan *event.Event, 256), last: map[string]time.Time{}}
+	return &Dispatcher{routes: routes, cooldown: cooldown, log: log, queue: make(chan *event.Event, 256), last: map[string]time.Time{}, alerted: map[string]time.Time{}}
 }
 
 func (d *Dispatcher) Routes() []Route { return d.routes }
@@ -267,13 +292,21 @@ func (d *Dispatcher) drain() {
 }
 
 func (d *Dispatcher) deliver(ctx context.Context, e *event.Event) {
-	m := MessageOf(e)
-	for _, r := range d.routes {
+	for i, r := range d.routes {
 		if !r.accepts(e) {
 			continue
 		}
+		m := r.message(e)
+		key := ""
+		if e.Scan != nil && e.Scan.ID != "" {
+			key = strconv.Itoa(i) + "|" + e.Scan.ID
+		}
+		if key != "" && e.Kind == event.ScanReport {
+			_, m.Quiet = d.alerted[key]
+			delete(d.alerted, key)
+		}
 		var err error
-		for attempt, wait := range []time.Duration{0, 2 * time.Second, 10 * time.Second} {
+		for attempt, wait := range retryWaits {
 			if wait > 0 {
 				select {
 				case <-ctx.Done():
@@ -291,7 +324,27 @@ func (d *Dispatcher) deliver(ctx context.Context, e *event.Event) {
 		}
 		if err != nil {
 			d.log.Error("notification failed", "notifier", r.Notifier.Name(), "kind", e.Kind, "err", err)
+		} else if key != "" && e.Kind == event.ScanAlert {
+			d.markAlerted(key)
 		}
+	}
+}
+
+const maxAlerted = 10000
+
+// markAlerted bounds the map, since sources can be spoofed and a scan whose
+// report never comes would otherwise leave its key behind.
+func (d *Dispatcher) markAlerted(key string) {
+	if len(d.alerted) >= maxAlerted {
+		for k, t := range d.alerted {
+			if time.Since(t) > 2*time.Hour {
+				delete(d.alerted, k)
+			}
+		}
+	}
+	// Past the cap the report goes out loud rather than the map growing.
+	if len(d.alerted) < maxAlerted {
+		d.alerted[key] = time.Now()
 	}
 }
 
@@ -299,24 +352,31 @@ func (d *Dispatcher) deliver(ctx context.Context, e *event.Event) {
 // errors; used by `netmore test-notify`.
 func (d *Dispatcher) SendNow(ctx context.Context, e *event.Event) map[string]error {
 	out := map[string]error{}
-	m := MessageOf(e)
 	for _, r := range d.routes {
 		if r.accepts(e) {
-			out[r.Notifier.Name()] = r.Notifier.Send(ctx, m)
+			out[r.Notifier.Name()] = r.Notifier.Send(ctx, r.message(e))
 		}
 	}
 	return out
 }
 
-func MessageOf(e *event.Event) Message {
-	body := e.Summary
+func MessageOf(e *event.Event) Message { return messageOf(e, true) }
+
+func messageOf(e *event.Event, shortAlert bool) Message {
+	body, details := e.Summary, e.Details
+	if shortAlert && e.Kind == event.ScanAlert {
+		body, details = "Source: "+e.Source, ""
+		if e.Origin != nil {
+			body = "Source: " + e.Origin.String()
+		}
+	}
 	if len(e.Actions) > 0 {
 		body += "\nActions: " + strings.Join(e.Actions, "; ")
 	}
 	return Message{
 		Title:    fmt.Sprintf("[%s] %s", strings.ToUpper(e.Severity.String()), e.Title),
 		Body:     body,
-		Details:  e.Details,
+		Details:  details,
 		Severity: e.Severity,
 		Kind:     e.Kind,
 		Event:    e,

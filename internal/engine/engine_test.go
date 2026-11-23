@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"netmore/internal/ban"
-	"netmore/internal/event"
-	"netmore/internal/scan"
-	"netmore/internal/sshmon"
+	"github.com/romeq/netmore/internal/ban"
+	"github.com/romeq/netmore/internal/event"
+	"github.com/romeq/netmore/internal/scan"
+	"github.com/romeq/netmore/internal/sshmon"
 )
 
 func TestLoginAfterScanIsCritical(t *testing.T) {
@@ -78,7 +78,9 @@ func TestBanActions(t *testing.T) {
 	<-done
 	store.Close()
 	var got []*event.Event
-	event.ReadAll(path, time.Time{}, func(ev *event.Event) { got = append(got, ev) })
+	if err := event.ReadAll(path, time.Time{}, func(ev *event.Event) { got = append(got, ev) }); err != nil {
+		t.Fatal(err)
+	}
 	if len(got) != 2 || got[0].Kind != event.Ban || got[1].Kind != event.ScanReport {
 		t.Fatalf("events %+v", got)
 	}

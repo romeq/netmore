@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"netmore/internal/event"
+	"github.com/romeq/netmore/internal/event"
 )
 
 // send performs one HTTP request and treats any non-2xx status as an error.
@@ -152,6 +152,13 @@ func ntfyPriority(s event.Severity) string {
 	return "2"
 }
 
+func ntfyPriorityOf(m Message) string {
+	if m.Quiet {
+		return "2"
+	}
+	return ntfyPriority(m.Severity)
+}
+
 func ntfyTags(m Message) string {
 	tags := map[event.Severity]string{event.Critical: "rotating_light", event.High: "warning", event.Medium: "mag", event.Low: "information_source", event.Info: "information_source"}[m.Severity]
 	switch {
@@ -170,11 +177,14 @@ func (n *Ntfy) Send(ctx context.Context, m Message) error {
 	if n.Markdown {
 		fence = "```"
 	}
-	body := compose(m.Body, m.Details, 4000, fence)
+	title, text := headline(m)
+	body := compose(text, m.Details, 4000, fence)
 	h := map[string]string{
-		"Title":    ascii(m.Title),
-		"Priority": ntfyPriority(m.Severity),
+		"Priority": ntfyPriorityOf(m),
 		"Tags":     ntfyTags(m),
+	}
+	if title != "" {
+		h["Title"] = ascii(title)
 	}
 	if n.Markdown {
 		h["Markdown"] = "yes"
@@ -266,7 +276,11 @@ func (d *Discord) Send(ctx context.Context, m Message) error {
 	text := compose("**"+m.Title+"**\n"+m.Body, m.Details, 1990, "```")
 	// Messages carry text the scanned or brute-forcing client chose (user
 	// names, requests); "@everyone" in it must not ping the server.
-	return postJSON(ctx, d.client, d.URL, map[string]any{"content": text, "allowed_mentions": map[string][]string{"parse": {}}}, nil)
+	payload := map[string]any{"content": text, "allowed_mentions": map[string][]string{"parse": {}}}
+	if m.Quiet {
+		payload["flags"] = 4096 // SUPPRESS_NOTIFICATIONS
+	}
+	return postJSON(ctx, d.client, d.URL, payload, nil)
 }
 
 func buildDiscord(c TargetConfig, name string) (Notifier, error) {
@@ -292,12 +306,16 @@ func (t *Telegram) Send(ctx context.Context, m Message) error {
 			text += "\n\n<pre>" + html.EscapeString(Truncate(noMentions(m.Details), room*3/4)) + "</pre>"
 		}
 	}
-	return postJSON(ctx, t.client, endpoint(t.API, "/bot"+t.Token+"/sendMessage"), map[string]any{
+	payload := map[string]any{
 		"chat_id":                  t.ChatID,
 		"text":                     text,
 		"parse_mode":               "HTML",
 		"disable_web_page_preview": true,
-	}, nil)
+	}
+	if m.Quiet {
+		payload["disable_notification"] = true
+	}
+	return postJSON(ctx, t.client, endpoint(t.API, "/bot"+t.Token+"/sendMessage"), payload, nil)
 }
 
 func buildTelegram(c TargetConfig, name string) (Notifier, error) {
@@ -315,15 +333,26 @@ type Gotify struct {
 
 func (g *Gotify) Name() string { return g.name }
 
+func gotifyPriority(m Message) int {
+	p := int(m.Severity) * 2
+	if m.Quiet {
+		return min(p, 2)
+	}
+	return p
+}
+
 func (g *Gotify) Send(ctx context.Context, m Message) error {
 	fence := ""
 	if g.Markdown {
 		fence = "```"
 	}
+	title, text := headline(m)
 	payload := map[string]any{
-		"title":    m.Title,
-		"message":  compose(m.Body, m.Details, 60000, fence),
-		"priority": int(m.Severity) * 2,
+		"message":  compose(text, m.Details, 60000, fence),
+		"priority": gotifyPriority(m),
+	}
+	if title != "" {
+		payload["title"] = title
 	}
 	if g.Markdown {
 		payload["extras"] = map[string]any{"client::display": map[string]string{"contentType": "text/markdown"}}

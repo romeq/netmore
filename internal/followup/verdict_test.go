@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"netmore/internal/event"
+	"github.com/romeq/netmore/internal/event"
 )
 
 func TestVerdictOrder(t *testing.T) {

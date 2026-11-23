@@ -59,7 +59,9 @@ func TestLegacyFail2banTriggers(t *testing.T) {
 	load := func(y string) *Config {
 		t.Helper()
 		path := filepath.Join(t.TempDir(), "netmore.yaml")
-		os.WriteFile(path, []byte(y), 0o600)
+		if err := os.WriteFile(path, []byte(y), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		c, err := Load(path, true)
 		if err != nil {
 			t.Fatal(err)
@@ -86,7 +88,9 @@ func TestLegacyFail2banTriggers(t *testing.T) {
 		t.Errorf("command backend: %+v", c.Ban)
 	}
 	path := filepath.Join(t.TempDir(), "bad.yaml")
-	os.WriteFile(path, []byte("ban:\n  on: [scan_reprot]\nfail2ban:\n  mode: clinet\n"), 0o600)
+	if err := os.WriteFile(path, []byte("ban:\n  on: [scan_reprot]\nfail2ban:\n  mode: clinet\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := Load(path, true); err == nil {
 		t.Error("typos accepted")
 	}
@@ -226,5 +230,23 @@ func TestFollowupValidation(t *testing.T) {
 	c.Ban.On = []string{"scan_return"}
 	if err := c.Validate(); err != nil {
 		t.Errorf("ban.on [scan_return]: %v", err)
+	}
+}
+
+func TestLoadCompact(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "netmore.yaml")
+	y := "notify:\n  compact: true\n  targets:\n    - {topic: a}\n    - {topic: b, compact: false}\n"
+	if err := os.WriteFile(path, []byte(y), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Notify.Compact || c.Notify.Targets[0].Compact != nil {
+		t.Errorf("global=%v first=%v", c.Notify.Compact, c.Notify.Targets[0].Compact)
+	}
+	if got := c.Notify.Targets[1].Compact; got == nil || *got {
+		t.Errorf("second target compact = %v, want false", got)
 	}
 }

@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"netmore/internal/event"
+	"github.com/romeq/netmore/internal/event"
 )
 
 // Matrix posts an m.text message to a room through the client-server API.
@@ -79,8 +79,12 @@ func (x *Matrix) Send(ctx context.Context, m Message) error {
 		formatted += "<pre><code>" + html.EscapeString(details) + "</code></pre>"
 	}
 	u := endpoint(x.URL, "/_matrix/client/v3/rooms/"+url.PathEscape(room)+"/send/m.room.message/"+url.PathEscape(txnID(x.name, m)))
+	msgtype := "m.text"
+	if m.Quiet {
+		msgtype = "m.notice"
+	}
 	return sendJSON(ctx, x.client, http.MethodPut, u, map[string]string{
-		"msgtype":        "m.text",
+		"msgtype":        msgtype,
 		"body":           plain,
 		"format":         "org.matrix.custom.html",
 		"formatted_body": formatted,

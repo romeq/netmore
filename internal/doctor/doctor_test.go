@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"netmore/internal/config"
-	"netmore/internal/crowdsec"
-	"netmore/internal/notify"
+	"github.com/romeq/netmore/internal/config"
+	"github.com/romeq/netmore/internal/crowdsec"
+	"github.com/romeq/netmore/internal/notify"
 )
 
 var testNow = time.Date(2026, 11, 19, 12, 0, 0, 0, time.Local)
@@ -79,7 +79,9 @@ func (f *fixture) file(path, content string) *fixture {
 func (f *fixture) exe(names ...string) *fixture {
 	for _, n := range names {
 		f.file("/usr/bin/"+n, "#!/bin/sh\n")
-		os.Chmod(filepath.Join(f.root, "/usr/bin/"+n), 0o755)
+		if err := os.Chmod(filepath.Join(f.root, "/usr/bin/"+n), 0o755); err != nil {
+			f.t.Fatal(err)
+		}
 	}
 	return f
 }
@@ -392,13 +394,17 @@ func TestSSHChecks(t *testing.T) {
 		{"stale auth.log", func(f *fixture) {
 			f.exe("sshd", "journalctl").file("/var/log/journal/x/system.journal", "")
 			f.file("/var/log/auth.log", "Nov 19 08:00:01 web1 sshd[42]: Accepted password for root from 192.0.2.1 port 4000 ssh2\n")
-			os.Chtimes(filepath.Join(f.root, "/var/log/auth.log"), testNow.Add(-3*time.Hour), testNow.Add(-3*time.Hour))
+			if err := os.Chtimes(filepath.Join(f.root, "/var/log/auth.log"), testNow.Add(-3*time.Hour), testNow.Add(-3*time.Hour)); err != nil {
+				f.t.Fatal(err)
+			}
 			f.cmd("journalctl -n 1 -o json --no-pager SYSLOG_IDENTIFIER=sshd SYSLOG_IDENTIFIER=sshd-session SYSLOG_IDENTIFIER=sshd-auth", journal, nil)
 		}, []string{"ssh.file-stale"}},
 		{"quiet but live auth.log", func(f *fixture) {
 			f.exe("sshd", "journalctl").file("/var/log/journal/x/system.journal", "")
 			f.file("/var/log/auth.log", "Nov 19 11:59:01 web1 CRON[9]: pam_unix(cron:session): session opened\n")
-			os.Chtimes(filepath.Join(f.root, "/var/log/auth.log"), testNow.Add(-time.Minute), testNow.Add(-time.Minute))
+			if err := os.Chtimes(filepath.Join(f.root, "/var/log/auth.log"), testNow.Add(-time.Minute), testNow.Add(-time.Minute)); err != nil {
+				f.t.Fatal(err)
+			}
 			f.cmd("journalctl -n 1 -o json --no-pager SYSLOG_IDENTIFIER=sshd SYSLOG_IDENTIFIER=sshd-session SYSLOG_IDENTIFIER=sshd-auth", journal, nil)
 		}, nil},
 		{"journal permission", func(f *fixture) {
@@ -574,8 +580,12 @@ func TestShipperAccess(t *testing.T) {
 		f.cfg.SSH.Enabled, f.cfg.Capture.Enabled = false, false
 		f.file("/etc/vector/vector.yaml", conf)
 		f.file("/var/lib/netmore/events.jsonl", "{}\n")
-		os.Chmod(filepath.Join(f.root, "/var/lib/netmore"), 0o750)
-		os.Chmod(filepath.Join(f.root, "/var/lib/netmore/events.jsonl"), 0o640)
+		if err := os.Chmod(filepath.Join(f.root, "/var/lib/netmore"), 0o750); err != nil {
+			f.t.Fatal(err)
+		}
+		if err := os.Chmod(filepath.Join(f.root, "/var/lib/netmore/events.jsonl"), 0o640); err != nil {
+			f.t.Fatal(err)
+		}
 		f.file("/etc/passwd", "root:x:0:0::/root:/bin/sh\nvector:x:999:999::/var/lib/vector:/usr/sbin/nologin\n")
 		f.file("/etc/group", "root:x:0:\nvector:x:999:\n")
 		return f
@@ -720,8 +730,12 @@ func TestConfigFileChecks(t *testing.T) {
 	f.file("/etc/passwd", fmt.Sprintf("admin:x:%d:%d::/home/admin:/bin/sh\n", uid, gid))
 	f.file("/etc/group", fmt.Sprintf("netmore:x:%d:\n", gid))
 	f.file(configFile, "hostname: web1\n")
-	os.Chmod(filepath.Join(f.root, configDir), 0o750)
-	os.Chmod(filepath.Join(f.root, configFile), 0o640)
+	if err := os.Chmod(filepath.Join(f.root, configDir), 0o750); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(f.root, configFile), 0o640); err != nil {
+		f.t.Fatal(err)
+	}
 	rootUID++
 	defer func() { rootUID-- }()
 	fs := f.run()

@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"netmore/internal/event"
+	"github.com/romeq/netmore/internal/event"
 )
 
 // incidentKey groups notifications about the same thing so incident tools
@@ -63,7 +63,8 @@ type PagerDuty struct {
 	client         *http.Client
 }
 
-func (p *PagerDuty) Name() string { return p.name }
+func (p *PagerDuty) Name() string    { return p.name }
+func (p *PagerDuty) foldsIncidents() {}
 
 func pagerDutySeverity(s event.Severity) string {
 	switch s {
@@ -119,7 +120,8 @@ type Opsgenie struct {
 	client         *http.Client
 }
 
-func (o *Opsgenie) Name() string { return o.name }
+func (o *Opsgenie) Name() string    { return o.name }
+func (o *Opsgenie) foldsIncidents() {}
 
 func opsgeniePriority(s event.Severity) string {
 	switch s {
@@ -183,11 +185,14 @@ func (a *Apprise) Send(ctx context.Context, m Message) error {
 	if a.Markdown {
 		fence, format = "```", "markdown"
 	}
+	title, text := headline(m)
 	payload := map[string]string{
-		"title":  m.Title,
-		"body":   compose(m.Body, m.Details, 60000, fence),
+		"body":   compose(text, m.Details, 60000, fence),
 		"type":   appriseType(m.Severity),
 		"format": format,
+	}
+	if title != "" {
+		payload["title"] = title
 	}
 	if a.Tag != "" {
 		payload["tag"] = a.Tag

@@ -5,7 +5,7 @@ import (
 	"sort"
 	"time"
 
-	"netmore/internal/event"
+	"github.com/romeq/netmore/internal/event"
 )
 
 // Config sets the timers of a Watcher (followup.* in the configuration).

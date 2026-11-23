@@ -1,5 +1,7 @@
 # NetMore
 
+[![CI](https://github.com/romeq/netmore/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/romeq/netmore/actions/workflows/ci.yml)
+
 NetMore watches a host's network traffic and SSH logs, recognises attack-surface
 reconnaissance (nmap and similar scanners), and answers three questions for every
 scanner it sees:
@@ -675,6 +677,8 @@ The most important settings:
 | `ssh.source` | auto | `auto` (existing files, else journald), `file`, `journald` |
 | `notify.min_severity` | medium | lower-severity events are stored, not sent |
 | `notify.cooldown` | 10m | one notification per (kind, source) per cooldown; logins always sent |
+| `notify.scan_progress` | true | send a short alert when a scan starts; the report then arrives silently on targets that delivered it |
+| `notify.compact` | false | title and one line per notification, no reconstruction; `compact` on a target overrides it |
 | `ban.on`, `ban.min_severity` | scan and brute-force events, medium | which events ban their source (`scan_return` bans when a scanner comes back) |
 | `fail2ban.enabled` | false | ban through fail2ban |
 | `crowdsec.enabled` | false | ban through a CrowdSec LAPI |
@@ -728,8 +732,8 @@ notify:
 | `rocketchat` | `url` | incoming webhook; optional `channel` override |
 | `googlechat` | `url` | space webhook (the full URL including `key` and `token`) |
 | `zulip` | `url`, `username` (bot email), `token` (API key), `channel` or `to` | channel message under `topic` (default `netmore`), or a direct message to the `to` addresses |
-| `pagerduty` | `routing_key` | Events API v2; severity critical/error/warning/info; one `dedup_key` per (host, scan, source), so a scan's alert and report land in one incident |
-| `opsgenie` | `token` (API key) | priority P1–P5 from severity, same grouping via `alias`; `url: https://api.eu.opsgenie.com` for the EU region |
+| `pagerduty` | `routing_key` | Events API v2; severity critical/error/warning/info; one `dedup_key` per (host, scan, source), so a scan's alert and report land in one incident; the in-progress alert carries the full summary and the partial reconstruction, and the report joins the same incident |
+| `opsgenie` | `token` (API key) | priority P1–P5 from severity, same grouping via `alias`: the in-progress alert carries the full summary and the partial reconstruction, and the report joins the same incident; `url: https://api.eu.opsgenie.com` for the EU region |
 | `apprise` | `url`, and `key` or `urls` | an [Apprise API](https://github.com/caronc/apprise-api) server, which reaches 100+ further services; `key` uses its stored configuration, `urls` is stateless; optional `tag`, `markdown: true` |
 | `command` | `command` | runs a program (no shell) with the `webhook` JSON on stdin and `NETMORE_TITLE`, `NETMORE_MESSAGE`, `NETMORE_DETAILS`, `NETMORE_SEVERITY`, `NETMORE_KIND`, `NETMORE_SOURCE`, `NETMORE_HOST`, `NETMORE_EVENT_ID` in the environment; a non-zero exit is a failed delivery |
 
@@ -737,18 +741,32 @@ Aliases: `smtp` = `email`, `msteams` = `teams`, `rocket.chat` = `rocketchat`, `g
 `gchat` = `googlechat`, `exec` = `command`. `url` also overrides the API endpoint of the
 hosted services (Pushover, Pushbullet, Telegram, PagerDuty, Opsgenie), e.g. for a proxy.
 
-Every message carries the title, the summary (source/origin, tool, equivalent command,
-exposed ports, actions taken) and, for scans, the nmap-style reconstruction, truncated to
-each platform's limit. Delivery is asynchronous with three attempts. Text the remote side
-chose (user names, requests) cannot mention a channel: mention syntax is neutralised per
-platform. Redirects are followed only within the target's host (and from `http` to
+With `notify.compact` (or `compact: true` on a target) a message is the title and at most
+one line: SSH logins and verdicts get the title only, scan reports the targeted ports, the
+open ports and the ban result, brute force the users tried and the ban result, other events
+the title and the ban result, and setup warnings the problems without the fixes. There is no
+reconstruction. A title-only message on ntfy shows the topic's display name above it (set one
+in the ntfy app). `webhook` and `command` keep the full `event` JSON.
+
+When a target delivered a scan's `scan_alert`, its `scan_report` follows silently, so the
+phone buzzes once per scan: ntfy, Pushover, Gotify, Telegram, Discord and Matrix lower the
+priority or suppress the sound, and PagerDuty and Opsgenie fold the follow-up into the same
+incident. A target that filtered or failed the alert gets a normal report.
+
+Without `compact`, a message carries the title, the summary (source/origin, tool,
+equivalent command, exposed ports, actions taken) and, for scans, the nmap-style
+reconstruction, truncated to each platform's limit. A scan's in-progress alert is the
+exception: it carries only the source and the ban result, except on PagerDuty and
+Opsgenie, whose incident keeps the first event's body and so gets the full alert. Delivery is asynchronous with three attempts. Text the remote
+side chose (user names, requests) cannot mention a channel: mention syntax is neutralised
+per platform. Redirects are followed only within the target's host (and from `http` to
 `https` there), since the request carries the target's token in its URL, headers or body.
 
 ### Events and severities
 
 | Kind | Severity | Sent by default |
 |---|---|---|
-| `scan_alert` – scan detected, partial view | medium; high with `-O`/`-sV`/NSE | yes (`notify.scan_progress`) |
+| `scan_alert` – scan detected: short heads-up (source, ban; the full summary on PagerDuty and Opsgenie) | medium; high with `-O`/`-sV`/NSE | yes (`notify.scan_progress`) |
 | `scan_report` – full reconstruction when the scan ends | same | yes |
 | `ssh_login` | medium; high for root; critical after a brute force or a scan from the same address | yes (`ssh.notify_logins`) |
 | `ssh_bruteforce` | high | yes |
@@ -840,7 +858,7 @@ and NetMore's report showed the same, delivered to a local ntfy server.
 ## Development
 
 ```
-cmd/netmore         CLI: run, analyze, stats, show, test-notify, check-config
+cmd/netmore         CLI: run, analyze, stats, show, test-notify, check-config, doctor
 internal/packet     decoded packet model
 internal/capture    libpcap live capture, pure-Go pcap/pcapng reader, decoder
 internal/scan       probe classification, nmap signatures, sessions, report and rendering
@@ -873,7 +891,7 @@ parsers of packets, pcap files, banners, sshd lines and `fail2ban-client -d` out
 fuzz targets; `go test` replays their seeds and any failing input saved under
 `testdata/fuzz`, and `go test ./internal/sshmon -run '^$' -fuzz FuzzUserName -fuzztime 1m`
 fuzzes one. CI (`.github/workflows/ci.yml`, on pushes to `main` and on pull requests) also
-runs gofmt, `go vet`, `go test -race`, shellcheck, govulncheck, each fuzz target for 30 s,
+runs gofmt, `go vet`, golangci-lint, `go test -race`, shellcheck, govulncheck, each fuzz target for 30 s,
 the Docker build, and `contrib/install/e2e-upgrade.sh`: a real install on the runner's systemd that is upgraded,
 rolled back, reverted to a commit older than `make upgrade`, upgraded again by the timer's
 service and uninstalled.

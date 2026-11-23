@@ -17,20 +17,20 @@ import (
 	"syscall"
 	"time"
 
-	"netmore/internal/ban"
-	"netmore/internal/capture"
-	"netmore/internal/config"
-	"netmore/internal/crowdsec"
-	"netmore/internal/engine"
-	"netmore/internal/event"
-	"netmore/internal/followup"
-	"netmore/internal/jail"
-	"netmore/internal/notify"
-	"netmore/internal/origin"
-	"netmore/internal/packet"
-	"netmore/internal/scan"
-	"netmore/internal/sdnotify"
-	"netmore/internal/sshmon"
+	"github.com/romeq/netmore/internal/ban"
+	"github.com/romeq/netmore/internal/capture"
+	"github.com/romeq/netmore/internal/config"
+	"github.com/romeq/netmore/internal/crowdsec"
+	"github.com/romeq/netmore/internal/engine"
+	"github.com/romeq/netmore/internal/event"
+	"github.com/romeq/netmore/internal/followup"
+	"github.com/romeq/netmore/internal/jail"
+	"github.com/romeq/netmore/internal/notify"
+	"github.com/romeq/netmore/internal/origin"
+	"github.com/romeq/netmore/internal/packet"
+	"github.com/romeq/netmore/internal/scan"
+	"github.com/romeq/netmore/internal/sdnotify"
+	"github.com/romeq/netmore/internal/sshmon"
 )
 
 func configFlag(fs *flag.FlagSet) *string {
@@ -111,7 +111,7 @@ func buildRoutes(cfg *config.Config) ([]notify.Route, error) {
 	min, _ := event.ParseSeverity(cfg.Notify.MinSeverity)
 	var routes []notify.Route
 	for i, t := range cfg.Notify.Targets {
-		r, err := notify.Build(t, min)
+		r, err := notify.Build(t, min, cfg.Notify.Compact)
 		if err != nil {
 			return nil, fmt.Errorf("notify.targets[%d]: %w", i, err)
 		}
@@ -345,7 +345,7 @@ func cmdRun(args []string) error {
 					heartbeat.Store(now.UnixNano())
 				case <-refresh.C:
 					locals.refresh()
-					sd.Status(fmt.Sprintf("%s: %d packets, %d sessions, %d dropped", status,
+					_ = sd.Status(fmt.Sprintf("%s: %d packets, %d sessions, %d dropped", status,
 						counters.Packets.Load(), tr.Sessions(), counters.Dropped.Load()))
 				case <-statusLog.C:
 					var kdrop int
@@ -388,7 +388,7 @@ func cmdRun(args []string) error {
 	go runDoctor(ctx, cfg, log, eng.Notice)
 	<-ctx.Done()
 	log.Info("shutting down")
-	sd.Stopping()
+	_ = sd.Stopping()
 	workers.Wait()
 	stopEngine()
 	<-engDone

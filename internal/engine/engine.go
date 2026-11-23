@@ -11,13 +11,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	"netmore/internal/ban"
-	"netmore/internal/event"
-	"netmore/internal/followup"
-	"netmore/internal/notify"
-	"netmore/internal/origin"
-	"netmore/internal/scan"
-	"netmore/internal/sshmon"
+	"github.com/romeq/netmore/internal/ban"
+	"github.com/romeq/netmore/internal/event"
+	"github.com/romeq/netmore/internal/followup"
+	"github.com/romeq/netmore/internal/notify"
+	"github.com/romeq/netmore/internal/origin"
+	"github.com/romeq/netmore/internal/scan"
+	"github.com/romeq/netmore/internal/sshmon"
 )
 
 type Options struct {

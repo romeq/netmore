@@ -16,7 +16,7 @@ import (
 	"github.com/gopacket/gopacket/pcap"
 	"github.com/gopacket/gopacket/pcapgo"
 
-	"netmore/internal/packet"
+	"github.com/romeq/netmore/internal/packet"
 )
 
 func serialize(t *testing.T, ls ...gopacket.SerializableLayer) []byte {

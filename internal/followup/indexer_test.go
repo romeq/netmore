@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"netmore/internal/event"
+	"github.com/romeq/netmore/internal/event"
 )
 
 func fakeDNS(m map[string][]string) func(context.Context, string) ([]string, error) {

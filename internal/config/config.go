@@ -13,10 +13,10 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"netmore/internal/crowdsec"
-	"netmore/internal/event"
-	"netmore/internal/jail"
-	"netmore/internal/notify"
+	"github.com/romeq/netmore/internal/crowdsec"
+	"github.com/romeq/netmore/internal/event"
+	"github.com/romeq/netmore/internal/jail"
+	"github.com/romeq/netmore/internal/notify"
 )
 
 type Config struct {
@@ -120,14 +120,16 @@ type Notify struct {
 	MinSeverity  string                `yaml:"min_severity"`
 	Cooldown     time.Duration         `yaml:"cooldown"`
 	ScanProgress bool                  `yaml:"scan_progress"`
+	Compact      bool                  `yaml:"compact"`
 	Targets      []notify.TargetConfig `yaml:"targets"`
 }
 
 type Fail2ban struct {
 	jail.Config `yaml:",inline"`
-	// Deprecated: use ban.min_severity and ban.on; read when those are unset.
-	MinSeverity string   `yaml:"min_severity"`
-	On          []string `yaml:"on"`
+	// Deprecated: use ban.min_severity; read when it is unset.
+	MinSeverity string `yaml:"min_severity"`
+	// Deprecated: use ban.on; read when it is unset.
+	On []string `yaml:"on"`
 }
 
 // BanEnabled reports whether any ban backend is configured.
@@ -237,7 +239,7 @@ func (c *Config) resolveBan() {
 		c.Ban.On = []string{string(event.ScanAlert), string(event.ScanReport), string(event.SSHBruteforce)}
 	}
 	if c.Ban.Recheck <= 0 {
-		c.Ban.Recheck = c.Fail2ban.Recheck
+		c.Ban.Recheck = c.Fail2ban.Recheck //nolint:staticcheck // still read for configs written before ban.recheck
 	}
 	if c.Ban.Recheck <= 0 {
 		c.Ban.Recheck = 10 * time.Minute
@@ -280,7 +282,7 @@ func (c *Config) Validate() error {
 		errs = append(errs, errors.New("doctor.interval must be at least 1m"))
 	}
 	for i, t := range c.Notify.Targets {
-		if _, err := notify.Build(t, event.Info); err != nil {
+		if _, err := notify.Build(t, event.Info, c.Notify.Compact); err != nil {
 			errs = append(errs, fmt.Errorf("notify.targets[%d]: %w", i, err))
 		}
 		for _, k := range t.Kinds {

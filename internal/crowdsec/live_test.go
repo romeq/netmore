@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"netmore/internal/ban"
+	"github.com/romeq/netmore/internal/ban"
 )
 
 // TestLiveLAPI bans a documentation address through a real CrowdSec LAPI.

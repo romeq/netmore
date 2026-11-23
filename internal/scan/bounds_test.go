@@ -8,8 +8,8 @@ import (
 
 	"github.com/gopacket/gopacket/layers"
 
-	"netmore/internal/capture"
-	"netmore/internal/packet"
+	"github.com/romeq/netmore/internal/capture"
+	"github.com/romeq/netmore/internal/packet"
 )
 
 // checkBounds fails when the tracker holds more than its limits allow or

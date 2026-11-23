@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"netmore/internal/packet"
+	"github.com/romeq/netmore/internal/packet"
 )
 
 func (s *sim) watchObs() *[]Observation {

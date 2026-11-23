@@ -1,6 +1,6 @@
 package scan
 
-import "netmore/internal/packet"
+import "github.com/romeq/netmore/internal/packet"
 
 var tcpServices = map[uint16]string{
 	7: "echo", 9: "discard", 13: "daytime", 21: "ftp", 22: "ssh", 23: "telnet", 25: "smtp",

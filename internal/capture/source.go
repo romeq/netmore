@@ -16,8 +16,8 @@ import (
 	"github.com/gopacket/gopacket/pcap"
 	"github.com/gopacket/gopacket/pcapgo"
 
-	"netmore/internal/hostnet"
-	"netmore/internal/packet"
+	"github.com/romeq/netmore/internal/hostnet"
+	"github.com/romeq/netmore/internal/packet"
 )
 
 type Source interface {

@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"netmore/internal/event"
-	"netmore/internal/followup"
-	"netmore/internal/scan"
-	"netmore/internal/sshmon"
+	"github.com/romeq/netmore/internal/event"
+	"github.com/romeq/netmore/internal/followup"
+	"github.com/romeq/netmore/internal/scan"
+	"github.com/romeq/netmore/internal/sshmon"
 )
 
 var (
@@ -159,7 +159,7 @@ func TestTermSafe(t *testing.T) {
 	for in, want := range map[string]string{
 		"SSH login: deploy from 203.0.113.7\n\tdetails": "SSH login: deploy from 203.0.113.7\n\tdetails",
 		"a\x1b]2;owned\x07b":                            "a?]2;owned?b",
-		"x‮exe.txt\xff":                                 "x?exe.txt?",
+		"x\u202eexe.txt\xff":                            "x?exe.txt?",
 		"Zürich":                                        "Zürich",
 	} {
 		if got := termSafe(in); got != want {

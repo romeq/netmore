@@ -3,7 +3,7 @@ package scan
 import (
 	"bytes"
 
-	"netmore/internal/packet"
+	"github.com/romeq/netmore/internal/packet"
 )
 
 // Probe shapes below come from Nmap's documented behaviour (nmap.org/book,
