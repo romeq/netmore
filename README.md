@@ -398,33 +398,16 @@ running, and `systemctl status netmore` shows what NetMore is doing:
 ### Banning
 
 NetMore does not manage firewall rules itself: it asks the blocking system the host
-already runs. Bans are triggered by the event kinds in `ban.on` (default `scan_report`,
-`ssh_bruteforce`; add `scan_alert` to ban while a scan is still running) at or above
-`ban.min_severity` (default `medium`) and go to every enabled backend. Successful logins
-never cause bans.
-
-A raw probe can carry any source address, so three forged SYN packets would otherwise
-ban whatever address they name (your router, your resolver, you) and, with
-`crowdsec.share`, report it to CrowdSec. With `ban.require_handshake` (the default) a
-scanner is banned only once it completed a TCP handshake with this host, acknowledging
-the host's SYN-ACK, which a forged address cannot do. Connect scans (`-sT`), version
-detection and NSE complete handshakes; plain `-sS`, `-sF`, `-sA` and `-sU` scans are
-reported with `not banned: no TCP handshake` but not banned. sshd logs only completed
-connections, so brute force always bans, and a scanner that comes back (`scan_return`) is
-banned for a connection that carried data or reached SSH.
-
-Addresses in `allowlist`, the host's own addresses, its gateways (every route's next hop)
-and DNS resolvers (`/etc/resolv.conf` and systemd-resolved's upstream servers, refreshed
-every minute), loopback and addresses that name no host (`0.0.0.0`, `::`, multicast,
-`255.255.255.255`) are never banned, and neither are addresses the backend's own admin
-settings exempt: the netmore jail's `ignoreip` and CrowdSec's parser whitelists (both are
-otherwise bypassed by direct ban requests). These backend exemptions stop that backend's
-ban only: the other backends still ban, and the events are notified as usual.
-
-Bans run beside detection, one at a time, so a slow backend never holds up capture or SSH
-alerts. An event waits up to 5 s for its ban and then goes out with `ban pending`; the
-`ban` event is stored once the backend answers. (`fail2ban.on`, `fail2ban.min_severity`
-and `fail2ban.recheck` from earlier versions still work.)
+already runs. Bans are triggered by the event kinds in `ban.on` (default `scan_alert`,
+`scan_report`, `ssh_bruteforce`) at or above `ban.min_severity` (default `medium`) and go
+to every enabled backend. Successful logins never cause bans. Addresses in `allowlist`,
+the host's own addresses, loopback and addresses that name no host (`0.0.0.0`, `::`,
+multicast, `255.255.255.255`) are never banned, and neither are addresses the
+backend's own admin settings exempt: the netmore jail's `ignoreip` and CrowdSec's parser
+whitelists (both are otherwise bypassed by direct ban requests). These backend exemptions
+stop that backend's ban only: the other backends still ban, and the events are notified
+as usual. (`fail2ban.on`,
+`fail2ban.min_severity` and `fail2ban.recheck` from earlier versions still work.)
 
 #### fail2ban
 
