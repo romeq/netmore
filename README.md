@@ -202,9 +202,10 @@ resolve back. Their return alerts and verdicts are low unless they try to log in
 your logs such as `censys-scanner.com` or `binaryedge.ninja`. With `origin.reverse_dns:
 false`, only AS numbers are used.
 
-**Watch first, ban later.** By default scanners are banned on sight (`ban.on` includes
-`scan_alert`), so you see that they came back, not what they would have tried. To see it,
-ban on the return instead; the scanner then gets one attempt before the ban:
+**Watch first, ban later.** By default a scanner is banned when its scan ends (`ban.on`
+includes `scan_report`), if it completed a TCP handshake (see [Banning](#banning)), so you
+see that it came back, not what it would have tried. To see it, ban on the return
+instead; the scanner then gets one attempt before the ban:
 
 ```yaml
 ban:
@@ -374,7 +375,8 @@ running, and `systemctl status netmore` shows what NetMore is doing:
   (`CAP_NET_RAW`, `CAP_NET_ADMIN`, and `CAP_DAC_READ_SEARCH` for auth logs owned by
   `syslog:adm`). The filesystem is read-only except `/var/lib/netmore`,
   `/var/log/netmore` and the fail2ban socket, `/etc/shadow` and `/etc/gshadow` are hidden,
-  and devices, IPC, kernel tunables, namespaces and system calls are restricted. `systemd-analyze security netmore` rates it 2.7 ("OK").
+  and devices, IPC, kernel tunables, namespaces and system calls are restricted. Memory
+  is capped at 1 GB (`MemoryMax=`). `systemd-analyze security netmore` rates it 2.7 ("OK").
   `fail2ban-client`, `journalctl`, `ban.command` and `command` notifiers run under the
   same limits; put overrides in `sudo systemctl edit netmore` (a drop-in, which upgrades
   never touch).
@@ -668,7 +670,10 @@ boots systemd (LXC on Proxmox) is checked like a host.
 Everything is in one YAML file; [`netmore.example.yaml`](netmore.example.yaml) lists
 every key with its default. `${VAR}` and `${VAR:-default}` are expanded from the
 environment and from the `netmore.env` next to the config (the systemd unit reads
-`/etc/netmore/netmore.env` too), so secrets need not be in the file. Unknown keys are rejected.
+`/etc/netmore/netmore.env` too), so secrets need not be in the file. They are expanded
+after the file is parsed, so a variable is always one value: a line break or `key: value`
+in a secret cannot add settings. A variable that is a whole list setting may hold a flow
+list, such as `NETMORE_INTERFACES='[eth0, eth1]'`. Unknown keys are rejected.
 
 The most important settings:
 
@@ -684,7 +689,8 @@ The most important settings:
 | `notify.cooldown` | 10m | one notification per (kind, source) per cooldown; logins always sent |
 | `notify.scan_progress` | true | send a short alert when a scan starts; the report then arrives silently on targets that delivered it |
 | `notify.compact` | false | title and one line per notification, no reconstruction; `compact` on a target overrides it |
-| `ban.on`, `ban.min_severity` | scan and brute-force events, medium | which events ban their source (`scan_return` bans when a scanner comes back) |
+| `ban.on`, `ban.min_severity` | `scan_report`, `ssh_bruteforce`, medium | which events ban their source (`scan_return` bans when a scanner comes back) |
+| `ban.require_handshake` | true | ban a scanner only once it completed a TCP handshake, which a forged source cannot |
 | `fail2ban.enabled` | false | ban through fail2ban |
 | `crowdsec.enabled` | false | ban through a CrowdSec LAPI |
 | `ban.command` | – | ban by running a program (CSF, firewalld, ipset, …) |
@@ -727,7 +733,7 @@ notify:
 | `discord` | `url` | webhook (2000-character limit respected) |
 | `telegram` | `token`, `chat_id` | HTML message with `<pre>` block |
 | `gotify` | `url`, `token` | Markdown display extra |
-| `email` | `smtp_host`, `from`, `to` | port 587 STARTTLS by default, 465 implicit TLS, `username`/`password` |
+| `email` | `smtp_host`, `from`, `to` | port 587 STARTTLS by default, 465 implicit TLS, `username`/`password`; a server that does not offer STARTTLS is refused (anyone on the path can strip it), except on `localhost`; `starttls: false` sends without encryption |
 | `pushover` | `token` (application), `user_key` | priority 1 for critical, −1 below medium; monospace when a reconstruction is attached; optional `device` |
 | `pushbullet` | `token` (access token) | note push; optional `device` (device iden) or `channel` (channel tag) |
 | `signal` | `url`, `from`, `to` | through a [signal-cli-rest-api](https://github.com/bbernhard/signal-cli-rest-api) server; `to` takes numbers and `group.…` IDs |
@@ -762,9 +768,15 @@ Without `compact`, a message carries the title, the summary (source/origin, tool
 equivalent command, exposed ports, actions taken) and, for scans, the nmap-style
 reconstruction, truncated to each platform's limit. A scan's in-progress alert is the
 exception: it carries only the source and the ban result, except on PagerDuty and
-Opsgenie, whose incident keeps the first event's body and so gets the full alert. Delivery is asynchronous with three attempts. Text the remote
+Opsgenie, whose incident keeps the first event's body and so gets the full alert. Delivery
+is asynchronous with three attempts. SSH logins and critical events have their own queue and
+are delivered first, so a flood of other events (for example from forged scanners, each with
+its own cooldown) cannot delay or drop them. Text the remote
 side chose (user names, requests) cannot mention a channel: mention syntax is neutralised
-per platform. Redirects are followed only within the target's host (and from `http` to
+per platform. On targets that render Markdown (ntfy, Gotify, Discord, Mattermost,
+Rocket.Chat, Zulip, Teams, Apprise with `markdown: true`) it cannot form a link or image
+either, or close the code block around the reconstruction: a word joiner goes into `](`,
+`][`, `]:`, after `<` and between backticks. Redirects are followed only within the target's host (and from `http` to
 `https` there), since the request carries the target's token in its URL, headers or body.
 
 For an address in `allowlist`, only `ssh_login` and critical events are sent. Its other
@@ -844,11 +856,11 @@ and NetMore's report showed the same, delivered to a local ntfy server.
 - `-sW` is indistinguishable from `-sA` on the wire and is reported as ACK/Window.
 - Raw-packet probes can carry any source address, and only a completed handshake proves
   one. Idle scans (`-sI`) appear to come from the zombie host and decoys (`-D`) are grouped,
-  but any scan alert or report can name, and with `ban.on` ban, an innocent address. Put
-  the addresses you cannot afford to block (your own, monitoring, resolvers, upstream
-  routers) in `allowlist`, and on networks where this matters leave `scan_alert` and
-  `scan_report` out of `ban.on`. Packets tunnelled to the host (IP-in-IP, 6in4, 4in6) count
-  as their outer protocol: the inner source is never read.
+  but any scan alert or report can name an innocent address. Such scans are not banned
+  unless you set `ban.require_handshake: false`; then put the addresses you cannot afford
+  to block (monitoring, upstream routers, your office) in `allowlist`. Packets tunnelled to
+  the host (IP-in-IP, 6in4, 4in6) count as their outer protocol: the inner source is never
+  read.
 - `auth.log` and `secure` hold whatever any local user sends to syslog as `sshd`
   (`logger -t sshd …`), so on hosts with untrusted local users brute-force bans from these
   files can be forged; journald entries cannot (see above).

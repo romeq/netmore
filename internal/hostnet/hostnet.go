@@ -1,12 +1,15 @@
 // Package hostnet reads facts about the host's network setup that other
-// software influences: which interfaces carry the default route, which ones
-// belong to container runtimes, overlays and VPNs, and whether an XDP
-// program sits in front of packet capture.
+// software influences: which interfaces carry the default route and through
+// which gateways, which DNS resolvers the host uses, which interfaces belong
+// to container runtimes, overlays and VPNs, and whether an XDP program sits
+// in front of packet capture.
 package hostnet
 
 import (
 	"bufio"
 	"encoding/binary"
+	"encoding/hex"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,8 +18,9 @@ import (
 )
 
 const (
-	rtfUp     = 0x1
-	rtfReject = 0x200
+	rtfUp      = 0x1
+	rtfGateway = 0x2
+	rtfReject  = 0x200
 )
 
 type route struct {
@@ -104,6 +108,72 @@ func defaultRoutes6(path string) []route {
 		return nil
 	}
 	return out
+}
+
+// Gateways lists the next hops of the host's routes: the routers it cannot
+// reach the network without. root prefixes /proc.
+func Gateways(root string) []netip.Addr {
+	var out []netip.Addr
+	add := func(a netip.Addr) {
+		if a.IsValid() && !a.IsUnspecified() && !slices.Contains(out, a) {
+			out = append(out, a)
+		}
+	}
+	eachLine(filepath.Join(root, "proc/net/route"), func(fl []string) {
+		if len(fl) < 4 || fl[0] == "Iface" {
+			return
+		}
+		gw, err1 := strconv.ParseUint(fl[2], 16, 32)
+		flags, err2 := strconv.ParseUint(fl[3], 16, 32)
+		if err1 != nil || err2 != nil || flags&(rtfUp|rtfGateway) != rtfUp|rtfGateway {
+			return
+		}
+		// The kernel prints the address's bytes as a native-endian number.
+		var b [4]byte
+		binary.NativeEndian.PutUint32(b[:], uint32(gw))
+		add(netip.AddrFrom4(b))
+	})
+	eachLine(filepath.Join(root, "proc/net/ipv6_route"), func(fl []string) {
+		if len(fl) < 10 {
+			return
+		}
+		hop, err1 := hex.DecodeString(fl[4])
+		flags, err2 := strconv.ParseUint(fl[8], 16, 32)
+		if err1 != nil || err2 != nil || len(hop) != 16 || flags&(rtfUp|rtfGateway) != rtfUp|rtfGateway {
+			return
+		}
+		add(netip.AddrFrom16([16]byte(hop)))
+	})
+	return out
+}
+
+// Resolvers lists the DNS servers in etc/resolv.conf and, for hosts behind
+// systemd-resolved's stub, its upstream servers. root prefixes the paths.
+func Resolvers(root string) []netip.Addr {
+	var out []netip.Addr
+	for _, p := range []string{"etc/resolv.conf", "run/systemd/resolve/resolv.conf"} {
+		eachLine(filepath.Join(root, p), func(fl []string) {
+			if len(fl) < 2 || fl[0] != "nameserver" {
+				return
+			}
+			if a, err := netip.ParseAddr(fl[1]); err == nil && !slices.Contains(out, a.WithZone("")) {
+				out = append(out, a.WithZone(""))
+			}
+		})
+	}
+	return out
+}
+
+func eachLine(path string, fn func(fields []string)) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		fn(strings.Fields(sc.Text()))
+	}
 }
 
 // Interfaces created by container runtimes, Kubernetes CNIs, hypervisor NAT

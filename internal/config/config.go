@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/netip"
 	"os"
-	"regexp"
 	"strings"
 	"time"
 
@@ -63,12 +62,15 @@ type FollowupIndexers struct {
 // backend does not have its own ban time (CrowdSec, command). The backends
 // are fail2ban, crowdsec and command.
 type Ban struct {
-	MinSeverity    string        `yaml:"min_severity"`
-	On             []string      `yaml:"on"`
-	Recheck        time.Duration `yaml:"recheck"`
-	Duration       time.Duration `yaml:"duration"`
-	Command        []string      `yaml:"command"`
-	CommandTimeout time.Duration `yaml:"command_timeout"`
+	MinSeverity string   `yaml:"min_severity"`
+	On          []string `yaml:"on"`
+	// RequireHandshake bans a scanner only once it completed a TCP
+	// handshake with this host; any other probe can carry a forged source.
+	RequireHandshake bool          `yaml:"require_handshake"`
+	Recheck          time.Duration `yaml:"recheck"`
+	Duration         time.Duration `yaml:"duration"`
+	Command          []string      `yaml:"command"`
+	CommandTimeout   time.Duration `yaml:"command_timeout"`
 }
 
 // Doctor checks the host for software and settings that stop NetMore from
@@ -171,26 +173,12 @@ func Default() *Config {
 		},
 		Store:    Store{Path: "/var/lib/netmore/events.jsonl"},
 		Notify:   Notify{MinSeverity: "medium", Cooldown: 10 * time.Minute, ScanProgress: true},
-		Ban:      Ban{Duration: 24 * time.Hour, CommandTimeout: 15 * time.Second},
+		Ban:      Ban{RequireHandshake: true, Duration: 24 * time.Hour, CommandTimeout: 15 * time.Second},
 		Fail2ban: Fail2ban{Config: jail.Config{Mode: "client", Jail: "netmore", Client: "fail2ban-client", LogPath: "/var/log/netmore/bans.log"}},
 		CrowdSec: crowdsec.Config{URL: "http://127.0.0.1:8080"},
 		Doctor:   Doctor{Enabled: true, Interval: time.Hour, Notify: true},
 		Log:      Log{Level: "info", Format: "text"},
 	}
-}
-
-var envRef = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}`)
-
-// expandEnv substitutes ${VAR} and ${VAR:-default}; a bare $ is left alone
-// so BPF expressions and passwords survive.
-func expandEnv(b []byte) []byte {
-	return envRef.ReplaceAllFunc(b, func(m []byte) []byte {
-		sub := envRef.FindSubmatch(m)
-		if v, ok := os.LookupEnv(string(sub[1])); ok && v != "" {
-			return []byte(v)
-		}
-		return sub[2]
-	})
 }
 
 // Load reads path over the defaults. A missing file is an error only when
@@ -201,10 +189,14 @@ func Load(path string, required bool) (*Config, error) {
 		b, err := os.ReadFile(path)
 		switch {
 		case err == nil:
-			dec := yaml.NewDecoder(bytes.NewReader(expandEnv(b)))
-			dec.KnownFields(true)
-			if err := dec.Decode(c); err != nil && !errors.Is(err, io.EOF) {
+			var doc yaml.Node
+			if err := yaml.NewDecoder(bytes.NewReader(b)).Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
 				return nil, fmt.Errorf("%s: %w", path, err)
+			}
+			if len(doc.Content) > 0 {
+				if err := decodeStrict(&doc, c); err != nil {
+					return nil, fmt.Errorf("%s: %w", path, err)
+				}
 			}
 		case errors.Is(err, os.ErrNotExist) && !required:
 		default:
@@ -236,7 +228,7 @@ func (c *Config) resolveBan() {
 		c.Ban.On = c.Fail2ban.On
 	}
 	if c.Ban.On == nil {
-		c.Ban.On = []string{string(event.ScanAlert), string(event.ScanReport), string(event.SSHBruteforce)}
+		c.Ban.On = []string{string(event.ScanReport), string(event.SSHBruteforce)}
 	}
 	if c.Ban.Recheck <= 0 {
 		c.Ban.Recheck = c.Fail2ban.Recheck //nolint:staticcheck // still read for configs written before ban.recheck

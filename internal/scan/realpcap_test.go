@@ -122,6 +122,11 @@ func TestRealNmapScans(t *testing.T) {
 			if got, want := len(r.Targets[0].States), len(c.states); got != want {
 				t.Errorf("states %v, want only %v", r.Targets[0].States, c.states)
 			}
+			// Version scans and connect scans complete handshakes; raw FIN,
+			// Xmas, ACK and UDP probes prove nothing about their source.
+			if want := c.name == "nmap_syn_sv_os" || c.name == "nmap_connect_sc"; r.Handshake != want {
+				t.Errorf("handshake %v, want %v", r.Handshake, want)
+			}
 			if c.check != nil {
 				c.check(t, r)
 			}

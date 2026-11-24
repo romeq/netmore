@@ -16,6 +16,11 @@ RestartSec=5
 WatchdogSec=2min
 # Time to flush scan reports and deliver pending notifications.
 TimeoutStopSec=30s
+# Everything NetMore keeps per source is bounded, since sources can be forged.
+# The cap protects the host should a bound be missed; nearing GOMEMLIMIT, the
+# Go runtime collects garbage harder before the kernel has to kill it.
+MemoryMax=1G
+Environment=GOMEMLIMIT=800MiB
 
 StateDirectory=netmore
 StateDirectoryMode=0750

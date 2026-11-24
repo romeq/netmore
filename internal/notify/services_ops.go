@@ -186,6 +186,9 @@ func (a *Apprise) Send(ctx context.Context, m Message) error {
 		fence, format = "```", "markdown"
 	}
 	title, text := headline(m)
+	if a.Markdown {
+		title, text = noMarkup(title), noMarkup(text)
+	}
 	payload := map[string]string{
 		"body":   compose(text, m.Details, 60000, fence),
 		"type":   appriseType(m.Severity),

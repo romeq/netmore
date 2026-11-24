@@ -60,6 +60,10 @@ type fflow struct {
 	serverSeen bool
 	ssh        bool
 	client     []byte
+	// As in flow: this host's SYN-ACK sequence number and the bytes it sent
+	// after it, and whether the remote end acknowledged them.
+	isn, sent   uint32
+	established bool
 }
 
 type obsKey struct {
@@ -153,7 +157,14 @@ func (t *Tracker) followTCP(p *packet.Packet, remote netip.Addr, inbound bool) {
 			return
 		}
 		f.last = p.Time
-		f.addClient(p.Payload)
+		if fl&packet.ACK != 0 && f.answered && p.TCP.Ack-(f.isn+1) <= f.sent {
+			f.established = true
+		}
+		// Data from a source that never completed the handshake may come
+		// from anyone, so it does not count as the address coming back.
+		if f.established {
+			f.addClient(p.Payload)
+		}
 		if fl&(packet.FIN|packet.RST) != 0 && f.closedAt.IsZero() {
 			f.closedAt = p.Time
 		}
@@ -168,6 +179,7 @@ func (t *Tracker) followTCP(p *packet.Packet, remote netip.Addr, inbound bool) {
 	switch {
 	case fl&packet.SYN != 0 && fl&packet.ACK != 0:
 		f.answered = true
+		f.isn = p.TCP.Seq
 	case fl&packet.RST != 0:
 		if !f.answered {
 			f.refused = true
@@ -175,6 +187,10 @@ func (t *Tracker) followTCP(p *packet.Packet, remote netip.Addr, inbound bool) {
 	}
 	if fl&(packet.FIN|packet.RST) != 0 && f.closedAt.IsZero() {
 		f.closedAt = p.Time
+	}
+	if len(p.Payload) > 0 && f.answered {
+		f.sent += uint32(len(p.Payload))
+		f.established = true
 	}
 	if len(p.Payload) > 0 && !f.serverSeen {
 		f.serverSeen = true
