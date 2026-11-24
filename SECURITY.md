@@ -51,6 +51,7 @@ limit below; `sudo netmore doctor` in a shell does not.
 | `SystemCallArchitectures=native`, `SystemCallFilter=@system-service`, `SystemCallErrorNumber=EPERM` | an allow-list of system calls |
 | `UMask=0027`, `StateDirectoryMode=0750`, `LogsDirectoryMode=0750` | events, the ban log and doctor state are not world-readable |
 | `Type=notify`, `WatchdogSec=2min` | a capture pipeline that hangs is aborted and restarted |
+| `MemoryMax=1G`, `GOMEMLIMIT=800MiB` | a flood that a missed bound lets grow costs NetMore a restart, not the host its memory |
 
 Left out on purpose:
 
@@ -217,7 +218,11 @@ bans of at most 100 000 sources, for 24 hours.
   follower.
 - A link-local address loses its zone (`fe80::1%eth0`), so the allowlist and the host's
   own addresses still apply to it.
-- Per source, at most 4096 timestamps and 256 user names are kept.
+- At most 10 000 sources and 20 000 unfinished connections are tracked; when either is
+  full, the least recently active tenth is forgotten. Per source, at most 256 failure
+  timestamps (one per second) and 64 user names of at most 64 bytes are kept. Any local
+  user can write such lines to a syslog file, so without these caps a flood would exhaust
+  memory.
 
 **Other parsers.** `fail2ban-client -d` output is parsed with lists nested at most 32
 deep, since a stack overflow cannot be recovered. pcap and pcapng files are read by
@@ -235,11 +240,19 @@ protocols, no tunnelled transport headers, bounded payloads, printable client te
 
 ## Bans
 
-- Never banned: addresses in `allowlist`, the host's own addresses, loopback, and
-  addresses that name no host (`0.0.0.0`, `::`, multicast, `255.255.255.255`), which
-  probes can be spoofed from. The netmore jail's `ignoreip` and CrowdSec's parser
-  whitelists are honoured too, although direct ban requests would bypass them.
+- Only proven sources are banned (`ban.require_handshake`, on by default): a scanner that
+  acknowledged the host's SYN-ACK, which an off-path sender of forged packets never sees,
+  or a source sshd logged, since sshd logs only completed connections. Otherwise three
+  forged SYNs could ban, and with `crowdsec.share` report, any address.
+- Never banned: addresses in `allowlist`, the host's own addresses, its gateways and DNS
+  resolvers (read from the routing table, `/etc/resolv.conf` and systemd-resolved every
+  minute), loopback, and addresses that name no host (`0.0.0.0`, `::`, multicast,
+  `255.255.255.255`), which probes can be spoofed from. The netmore jail's `ignoreip` and
+  CrowdSec's parser whitelists are honoured too, although direct ban requests would bypass
+  them.
 - Successful logins never cause bans.
+- Bans run on their own goroutine, one at a time, with at most 256 waiting, so a slow or
+  hung backend delays bans only, never capture or SSH alerts.
 - An address is banned once per `ban.recheck` and per hour.
 - `ban.command` runs without a shell; each placeholder is substituted within one argument,
   and line breaks are removed from `{reason}`. If you wrap it in `sh -c`, pass the
@@ -262,9 +275,18 @@ protocols, no tunnelled transport headers, bounded payloads, printable client te
 - Text the remote side chose (user names, requests) cannot mention a channel: mention
   syntax is neutralised per platform (`allowed_mentions` for Discord; escaping for Slack
   and Google Chat; a word joiner after `@` for Telegram, Matrix, Mattermost, Rocket.Chat
-  and Zulip).
+  and Zulip). On targets that render Markdown it cannot form a link or image whose text
+  hides where it leads, an autolink, or a code fence: a word joiner goes into `](`, `][`
+  and `]:`, after `<` and between backticks, and inside the reconstruction's code block
+  between backticks.
+- Email with `starttls` (the default on ports other than 465) refuses a server that does
+  not offer STARTTLS, since anyone on the path can strip it from the greeting; only a
+  relay on `localhost` may go without. `starttls: false` sends in plaintext.
 - Requests time out after 15 seconds, at most 256 notifications wait in the queue, and a
-  cooldown per kind and source keeps one noisy source from flooding a phone.
+  cooldown per kind and source keeps one noisy source from flooding a phone. Forged
+  sources each get a cooldown of their own, so SSH logins and critical events have a
+  separate queue of 64 and delivery goroutine: a flood can fill the main queue without
+  delaying or dropping them. At most 10 000 sources are remembered for the cooldown.
 - `command` notifiers get the event as JSON on stdin and as `NETMORE_*` variables (NUL
   bytes removed); at most 512 bytes of their output are kept.
 - The CrowdSec client verifies TLS certificates unless `insecure_skip_verify` is set;
@@ -297,10 +319,10 @@ every variable in `netmore.env`. Use only programs you trust there.
 ## What NetMore does not protect against
 
 - **Forged sources.** Raw-packet probes can carry any source address. A scan alert or
-  report can name an innocent address, and with `ban.on` ban it: idle scans appear to
-  come from the zombie host and decoys are grouped. Put the addresses you cannot afford
-  to block (your own, monitoring, resolvers, upstream routers) in `allowlist`, and on
-  networks where this matters leave `scan_alert` and `scan_report` out of `ban.on`.
+  report can name an innocent address: idle scans appear to come from the zombie host and
+  decoys are grouped. Such scans are banned only with `ban.require_handshake: false`; then
+  put the addresses you cannot afford to block (monitoring, upstream routers, your office)
+  in `allowlist`.
 - **Forged syslog lines.** `auth.log` and `secure` hold whatever any local user sends to
   syslog as `sshd`. On hosts with untrusted local users, brute-force bans from those files
   can be forged; read the journal (`ssh.source: journald`) instead.

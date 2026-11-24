@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/smtp"
 	"net/url"
 	"strconv"
@@ -117,6 +118,16 @@ func orDefault(v, def string) string {
 // notify a whole channel. It stays readable and copyable.
 func noMentions(s string) string { return strings.ReplaceAll(s, "@", "@\u2060") }
 
+// noMarkup puts a word joiner into "](", "][", "]:", after "<" and between
+// backticks, so text the remote side chose cannot form a Markdown link or
+// image ([text](url), [text][ref], [ref]: url) that hides where it leads, an
+// autolink or HTML tag, or a code fence that swallows the rest. Use it for
+// text a target renders as Markdown, outside code blocks.
+var noMarkup = strings.NewReplacer("](", "]\u2060(", "][", "]\u2060[", "]:", "]\u2060:", "<", "<\u2060", "``", "`\u2060`").Replace
+
+// codeSafe keeps text inside a ``` block from closing it.
+var codeSafe = strings.NewReplacer("``", "`\u2060`").Replace
+
 func ascii(s string) string {
 	var b strings.Builder
 	for _, r := range s {
@@ -178,6 +189,9 @@ func (n *Ntfy) Send(ctx context.Context, m Message) error {
 		fence = "```"
 	}
 	title, text := headline(m)
+	if n.Markdown {
+		text = noMarkup(text)
+	}
 	body := compose(text, m.Details, 4000, fence)
 	h := map[string]string{
 		"Priority": ntfyPriorityOf(m),
@@ -273,7 +287,7 @@ type Discord struct {
 func (d *Discord) Name() string { return d.name }
 
 func (d *Discord) Send(ctx context.Context, m Message) error {
-	text := compose("**"+m.Title+"**\n"+m.Body, m.Details, 1990, "```")
+	text := compose("**"+noMarkup(m.Title)+"**\n"+noMarkup(m.Body), m.Details, 1990, "```")
 	// Messages carry text the scanned or brute-forcing client chose (user
 	// names, requests); "@everyone" in it must not ping the server.
 	payload := map[string]any{"content": text, "allowed_mentions": map[string][]string{"parse": {}}}
@@ -347,6 +361,9 @@ func (g *Gotify) Send(ctx context.Context, m Message) error {
 		fence = "```"
 	}
 	title, text := headline(m)
+	if g.Markdown {
+		title, text = noMarkup(title), noMarkup(text)
+	}
 	payload := map[string]any{
 		"message":  compose(text, m.Details, 60000, fence),
 		"priority": gotifyPriority(m),
@@ -372,6 +389,7 @@ type Email struct {
 	Port                         int
 	To                           []string
 	StartTLS                     bool
+	dial                         func(ctx context.Context, addr string) (net.Conn, error) // tests
 }
 
 func (e *Email) Name() string { return e.name }
@@ -391,6 +409,16 @@ func buildEmail(c TargetConfig, name string) (Notifier, error) {
 	return &Email{name: name, Host: c.SMTPHost, Port: port, User: c.Username, Pass: c.Password, From: c.From, To: c.To, StartTLS: starttls}, nil
 }
 
+// loopback reports whether host is this machine, where a relay without TLS
+// has no network path to protect.
+func loopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	a, err := netip.ParseAddr(host)
+	return err == nil && a.IsLoopback()
+}
+
 func (e *Email) Send(ctx context.Context, m Message) error {
 	var msg bytes.Buffer
 	fmt.Fprintf(&msg, "From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n",
@@ -404,9 +432,12 @@ func (e *Email) Send(ctx context.Context, m Message) error {
 	d := net.Dialer{Timeout: 15 * time.Second}
 	var conn net.Conn
 	var err error
-	if e.Port == 465 {
+	switch {
+	case e.Port == 465:
 		conn, err = tls.DialWithDialer(&d, "tcp", addr, &tls.Config{ServerName: e.Host})
-	} else {
+	case e.dial != nil:
+		conn, err = e.dial(ctx, addr)
+	default:
 		conn, err = d.DialContext(ctx, "tcp", addr)
 	}
 	if err != nil {
@@ -422,10 +453,15 @@ func (e *Email) Send(ctx context.Context, m Message) error {
 	}
 	defer c.Close()
 	if e.Port != 465 && e.StartTLS {
-		if ok, _ := c.Extension("STARTTLS"); ok {
+		ok, _ := c.Extension("STARTTLS")
+		switch {
+		case ok:
 			if err := c.StartTLS(&tls.Config{ServerName: e.Host}); err != nil {
 				return err
 			}
+		case !loopback(e.Host):
+			// Anyone on the path can strip STARTTLS from the greeting.
+			return fmt.Errorf("%s does not offer STARTTLS; set starttls: false to send without encryption", e.Host)
 		}
 	}
 	if e.User != "" {

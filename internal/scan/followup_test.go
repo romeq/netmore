@@ -176,3 +176,23 @@ func TestDescribeTLS(t *testing.T) {
 		t.Errorf("binary describe = %q", got)
 	}
 }
+
+// A watched address can be forged too: data on a connection whose handshake
+// never completed is not the address coming back.
+func TestForgedFollowupIsNoData(t *testing.T) {
+	s := newSim(t, true)
+	got := s.watchObs()
+	s.tr.Watch(attacker)
+	s.forge(attacker, 52000, 80, "GET /wp-login.php HTTP/1.1\r\nHost: x\r\n\r\n")
+	s.tr.Flush()
+	for _, o := range *got {
+		if o.Kind == ObsData || len(o.Samples) > 0 {
+			t.Fatalf("forged connection observed as %+v", o)
+		}
+	}
+	s.connect(attacker, 52001, 80, "GET /wp-login.php HTTP/1.1\r\nHost: x\r\n\r\n")
+	s.tr.Flush()
+	if obsByKind(*got)[ObsData].Count != 1 {
+		t.Errorf("real connection not observed as data: %+v", *got)
+	}
+}

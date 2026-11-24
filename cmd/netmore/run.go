@@ -24,6 +24,7 @@ import (
 	"github.com/romeq/netmore/internal/engine"
 	"github.com/romeq/netmore/internal/event"
 	"github.com/romeq/netmore/internal/followup"
+	"github.com/romeq/netmore/internal/hostnet"
 	"github.com/romeq/netmore/internal/jail"
 	"github.com/romeq/netmore/internal/notify"
 	"github.com/romeq/netmore/internal/origin"
@@ -103,6 +104,31 @@ func (l *localSet) Contains(a netip.Addr) bool {
 		}
 	}
 	return l.static.Contains(a)
+}
+
+// infraSet holds the addresses the host depends on, its gateways and DNS
+// resolvers, refreshed periodically. Probes can carry any source address,
+// and a ban on one of these would cut the host off.
+type infraSet struct {
+	addrs atomic.Pointer[map[netip.Addr]string]
+}
+
+func (s *infraSet) refresh() {
+	m := map[netip.Addr]string{}
+	for _, a := range hostnet.Resolvers("/") {
+		m[a.Unmap()] = "DNS resolver of this host"
+	}
+	for _, a := range hostnet.Gateways("/") {
+		m[a.Unmap()] = "gateway of this host"
+	}
+	s.addrs.Store(&m)
+}
+
+func (s *infraSet) Reason(a netip.Addr) string {
+	if m := s.addrs.Load(); m != nil {
+		return (*m)[a.Unmap()]
+	}
+	return ""
 }
 
 func localOS() string {
@@ -185,6 +211,20 @@ func cmdRun(args []string) error {
 	trusted := prefixSet(allow).Contains
 	locals := &localSet{static: static}
 	locals.refresh()
+	infra := &infraSet{}
+	infra.refresh()
+	go func() {
+		t := time.NewTicker(time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				infra.refresh()
+			}
+		}
+	}()
 
 	var store *event.Store
 	if cfg.Store.Path != "" {
@@ -245,23 +285,25 @@ func cmdRun(args []string) error {
 		}
 	}
 	eng := engine.New(engine.Options{
-		Followup:       watcher,
-		Failures:       followup.NewFailures(cfg.SSH.BruteforceWindow),
-		Indexers:       indexers,
-		Watch:          watchFn,
-		Hostname:       cfg.Hostname,
-		Log:            log,
-		Store:          store,
-		Dispatcher:     disp,
-		Ban:            bans,
-		Origin:         res,
-		BanMin:         cfg.Severity(cfg.Ban.MinSeverity),
-		BanOn:          banOn,
-		Trusted:        trusted,
-		IsLocal:        locals.Contains,
-		NotifyLogins:   cfg.SSH.NotifyLogins,
-		ScanProgress:   cfg.Notify.ScanProgress,
-		BruteThreshold: cfg.SSH.BruteforceThreshold,
+		Followup:         watcher,
+		Failures:         followup.NewFailures(cfg.SSH.BruteforceWindow),
+		Indexers:         indexers,
+		Watch:            watchFn,
+		Hostname:         cfg.Hostname,
+		Log:              log,
+		Store:            store,
+		Dispatcher:       disp,
+		Ban:              bans,
+		Origin:           res,
+		BanMin:           cfg.Severity(cfg.Ban.MinSeverity),
+		BanOn:            banOn,
+		RequireHandshake: cfg.Ban.RequireHandshake,
+		Exempt:           infra.Reason,
+		Trusted:          trusted,
+		IsLocal:          locals.Contains,
+		NotifyLogins:     cfg.SSH.NotifyLogins,
+		ScanProgress:     cfg.Notify.ScanProgress,
+		BruteThreshold:   cfg.SSH.BruteforceThreshold,
 	})
 
 	// Rebuild the watches from the store before anything runs, so a restart

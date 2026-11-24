@@ -424,3 +424,68 @@ func TestAlertedIsBounded(t *testing.T) {
 		t.Errorf("alerted has %d entries, want 1", len(d.alerted))
 	}
 }
+
+// stuck holds every notification but logins and critical events until
+// release is closed.
+type stuck struct {
+	fake
+	release chan struct{}
+}
+
+func (s *stuck) Send(ctx context.Context, m Message) error {
+	if !Urgent(m.Event) {
+		select {
+		case <-s.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return s.fake.Send(ctx, m)
+}
+
+// Forged scanners each get their own cooldown, so a flood of them can fill
+// the queue and keep delivery busy. A login or critical event still goes out
+// at once.
+func TestFloodDoesNotHoldUpUrgentEvents(t *testing.T) {
+	s := &stuck{release: make(chan struct{})}
+	d := NewDispatcher([]Route{{Notifier: s, MinSeverity: event.Low}}, time.Hour, quietLog())
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { d.Run(ctx); close(done) }()
+	for i := range 400 {
+		d.Submit(progressEvent(event.ScanReport, event.High, "src-"+strconv.Itoa(i), strconv.Itoa(i)))
+	}
+	login := &event.Event{Kind: event.SSHLogin, Severity: event.Critical, Source: "198.51.100.7", Title: "login"}
+	if !d.Submit(login) {
+		t.Fatal("login dropped behind the flood")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		s.mu.Lock()
+		n := len(s.sent)
+		s.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("login not delivered while the queue was busy (%d sent)", n)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	close(s.release)
+	cancel()
+	<-done
+	if s.sent[0].Event != login {
+		t.Errorf("first delivery %q", s.sent[0].Title)
+	}
+}
+
+func TestCooldownKeysAreBounded(t *testing.T) {
+	d := NewDispatcher([]Route{{Notifier: &fake{}, MinSeverity: event.Low}}, time.Hour, quietLog())
+	for i := range maxCooldownKeys + 500 {
+		d.Submit(&event.Event{Kind: event.ScanAlert, Severity: event.Medium, Source: "src-" + strconv.Itoa(i)})
+	}
+	if n := len(d.last); n > maxCooldownKeys {
+		t.Fatalf("%d cooldown keys", n)
+	}
+}

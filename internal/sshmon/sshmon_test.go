@@ -2,6 +2,7 @@ package sshmon
 
 import (
 	"context"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -374,5 +375,62 @@ func TestEveryFailureIsReported(t *testing.T) {
 	}
 	if b := ofKind(got, FindBruteforce); len(b) != 0 {
 		t.Errorf("brute force below threshold: %+v", b)
+	}
+}
+
+// Forged sshd lines in a syslog file can name any address, user and port;
+// the tracker keeps a bounded amount of them and still follows a real
+// brute-forcer that stays active.
+func TestTrackerIsBounded(t *testing.T) {
+	var brute []Finding
+	tr := NewTracker(Config{Threshold: 5, Window: 10 * time.Minute}, func(f Finding) {
+		if f.Kind == FindBruteforce && f.Entry.Remote == "198.51.100.23" {
+			brute = append(brute, f)
+		}
+	})
+	handle := func(line string, at time.Time) {
+		e, ok := ParseMessage(line)
+		if !ok {
+			t.Fatalf("parse %q", line)
+		}
+		e.Time = at
+		tr.Handle(e)
+	}
+	at := now
+	for i := range 3 * maxSources {
+		at = at.Add(time.Millisecond)
+		handle(fmt.Sprintf("Failed password for root from 10.%d.%d.%d port 22 ssh2", i>>16&255, i>>8&255, i&255), at)
+		handle(fmt.Sprintf("Invalid user u from 192.0.2.1 port %d", i), at)
+		if i%1000 == 0 {
+			handle("Failed password for root from 198.51.100.23 port 4000 ssh2", at)
+		}
+	}
+	if len(tr.src) > maxSources || len(tr.conns) > maxConns {
+		t.Errorf("%d sources, %d connections kept", len(tr.src), len(tr.conns))
+	}
+	if len(brute) == 0 || brute[0].Failures != 5 {
+		t.Errorf("active brute-forcer lost in the flood: %+v", brute)
+	}
+
+	long := strings.Repeat("ü", 100)
+	for i := range 2000 {
+		at = at.Add(10 * time.Millisecond)
+		handle(fmt.Sprintf("Failed password for invalid user %s%d from 203.0.113.9 port 22 ssh2", long, i), at)
+	}
+	s := tr.src["203.0.113.9"]
+	if len(s.marks) > maxMarks || len(s.users) > maxUsers {
+		t.Errorf("%d marks, %d users kept for one source", len(s.marks), len(s.users))
+	}
+	total := 0
+	for _, m := range s.marks {
+		total += m.n
+	}
+	if total != 2000 {
+		t.Errorf("%d failures counted, want 2000", total)
+	}
+	for u := range s.users {
+		if len(u) > maxUserLength+len("…") || !utf8.ValidString(u) {
+			t.Errorf("user name kept as %q", u)
+		}
 	}
 }

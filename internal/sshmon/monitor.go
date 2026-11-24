@@ -1,7 +1,9 @@
 package sshmon
 
 import (
+	"cmp"
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -70,6 +72,7 @@ type source struct {
 	next    int
 	alerted int
 	last    time.Time
+	used    int // t.ops when last touched
 }
 
 type conn struct {
@@ -77,7 +80,19 @@ type conn struct {
 	invalid bool
 	user    string
 	at      time.Time
+	used    int
 }
+
+// Any local user can write sshd lines to a syslog file, with any address in
+// them, so what the tracker keeps is bounded: past maxSources or maxConns
+// the least recently touched tenth is forgotten.
+const (
+	maxSources    = 10000
+	maxConns      = 20000
+	maxMarks      = 256 // failure timestamps per source, one per second at most
+	maxUsers      = 64  // user names per source
+	maxUserLength = 64
+)
 
 // Tracker turns sshd log entries into findings: every successful login, a
 // brute-force alert when failures from one source cross the threshold (and
@@ -151,10 +166,30 @@ func (t *Tracker) conn(e Entry) *conn {
 	k := connKey(e)
 	c := t.conns[k]
 	if c == nil {
+		if len(t.conns) >= maxConns {
+			evictOldest(t.conns, func(c *conn) int { return c.used }, nil)
+		}
 		c = &conn{at: e.Time}
 		t.conns[k] = c
 	}
+	c.used = t.ops
 	return c
+}
+
+// evictOldest deletes the least recently used tenth of m, calling gone (if
+// set) for each.
+func evictOldest[V any](m map[string]V, used func(V) int, gone func(string, V)) {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.SortFunc(keys, func(a, b string) int { return cmp.Compare(used(m[a]), used(m[b])) })
+	for _, k := range keys[:len(keys)/10+1] {
+		if gone != nil {
+			gone(k, m[k])
+		}
+		delete(m, k)
+	}
 }
 
 func (t *Tracker) prune(s *source, now time.Time) int {
@@ -195,26 +230,31 @@ func copyUsers(m map[string]int) map[string]int {
 func (t *Tracker) fail(e Entry, n int) {
 	s := t.src[e.Remote]
 	if s == nil {
+		if len(t.src) >= maxSources {
+			evictOldest(t.src, func(s *source) int { return s.used }, t.closeSource)
+		}
 		s = &source{users: map[string]int{}, next: t.cfg.Threshold}
 		t.src[e.Remote] = s
 	}
+	s.used = t.ops
 	t.prune(s, e.Time)
-	if len(s.marks) > 0 && s.marks[len(s.marks)-1].at.Equal(e.Time) {
-		s.marks[len(s.marks)-1].n += n
-	} else if len(s.marks) < 4096 {
-		s.marks = append(s.marks, mark{e.Time, n})
+	if k := len(s.marks) - 1; k >= 0 && (len(s.marks) >= maxMarks || !e.Time.Before(s.marks[k].at) && e.Time.Sub(s.marks[k].at) < time.Second) {
+		s.marks[k].n += n
 	} else {
-		s.marks[len(s.marks)-1].n += n
+		s.marks = append(s.marks, mark{e.Time, n})
 	}
 	s.last = e.Time
 	user := e.User
 	if user == "" {
 		user = "(none)"
 	}
+	if len(user) > maxUserLength {
+		user = strings.ToValidUTF8(user[:maxUserLength], "") + "…"
+	}
 	fe := e
 	fe.User = user
 	t.emit(Finding{Kind: FindFailure, Entry: fe, Failures: n})
-	if _, ok := s.users[user]; ok || len(s.users) < 256 {
+	if _, ok := s.users[user]; ok || len(s.users) < maxUsers {
 		s.users[user] += n
 	}
 	total := 0

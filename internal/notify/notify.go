@@ -216,18 +216,29 @@ type Dispatcher struct {
 	cooldown time.Duration
 	log      *slog.Logger
 	queue    chan *event.Event
-	mu       sync.Mutex
-	last     map[string]time.Time
+	// urgent holds logins and critical events. They have their own room and
+	// their own delivery goroutine, so a flood from forged sources can fill
+	// queue and keep it busy without delaying or dropping them.
+	urgent chan *event.Event
+	mu     sync.Mutex
+	last   map[string]time.Time
+	swept  time.Time
 	// alerted records the routes that delivered a scan_alert, so its report
-	// goes out quietly. Only deliver, on the Run goroutine, touches it.
+	// goes out quietly.
 	alerted map[string]time.Time
 }
+
+// Urgent reports whether e is delivered ahead of other notifications.
+func Urgent(e *event.Event) bool { return e.Kind == event.SSHLogin || e.Severity >= event.Critical }
+
+const maxCooldownKeys = 10000
 
 // retryWaits are the waits before each delivery attempt; tests shorten it.
 var retryWaits = []time.Duration{0, 2 * time.Second, 10 * time.Second}
 
 func NewDispatcher(routes []Route, cooldown time.Duration, log *slog.Logger) *Dispatcher {
-	return &Dispatcher{routes: routes, cooldown: cooldown, log: log, queue: make(chan *event.Event, 256), last: map[string]time.Time{}, alerted: map[string]time.Time{}}
+	return &Dispatcher{routes: routes, cooldown: cooldown, log: log, queue: make(chan *event.Event, 256), urgent: make(chan *event.Event, 64),
+		last: map[string]time.Time{}, alerted: map[string]time.Time{}}
 }
 
 func (d *Dispatcher) Routes() []Route { return d.routes }
@@ -242,23 +253,34 @@ func (d *Dispatcher) Submit(e *event.Event) bool {
 	// followup.interval, which the cooldown would randomly cut into.
 	if d.cooldown > 0 && e.Kind != event.SSHLogin && e.Kind != event.ScanVerdict && e.Source != "" {
 		key := string(e.Kind) + "|" + e.Source
+		now := time.Now()
 		d.mu.Lock()
-		if t, ok := d.last[key]; ok && time.Since(t) < d.cooldown {
+		t, seen := d.last[key]
+		if seen && now.Sub(t) < d.cooldown {
 			d.mu.Unlock()
 			return false
 		}
-		d.last[key] = time.Now()
-		if len(d.last) > 10000 {
+		if len(d.last) >= maxCooldownKeys && now.Sub(d.swept) >= time.Second {
+			d.swept = now
 			for k, t := range d.last {
-				if time.Since(t) > d.cooldown {
+				if now.Sub(t) >= d.cooldown {
 					delete(d.last, k)
 				}
 			}
 		}
+		// Past the cap a new source is sent but not remembered: sources can
+		// be forged, and the map must not grow with them.
+		if seen || len(d.last) < maxCooldownKeys {
+			d.last[key] = now
+		}
 		d.mu.Unlock()
 	}
+	q := d.queue
+	if Urgent(e) {
+		q = d.urgent
+	}
 	select {
-	case d.queue <- e:
+	case q <- e:
 		return true
 	default:
 		d.log.Warn("notification queue full, dropping", "kind", e.Kind, "source", e.Source)
@@ -267,23 +289,30 @@ func (d *Dispatcher) Submit(e *event.Event) bool {
 }
 
 func (d *Dispatcher) Run(ctx context.Context) {
+	var wg sync.WaitGroup
+	wg.Go(func() { d.run(ctx, d.urgent) })
+	d.run(ctx, d.queue)
+	wg.Wait()
+}
+
+func (d *Dispatcher) run(ctx context.Context, q chan *event.Event) {
 	for {
 		select {
 		case <-ctx.Done():
-			d.drain()
+			d.drain(q)
 			return
-		case e := <-d.queue:
+		case e := <-q:
 			d.deliver(ctx, e)
 		}
 	}
 }
 
-func (d *Dispatcher) drain() {
+func (d *Dispatcher) drain(q chan *event.Event) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	for {
 		select {
-		case e := <-d.queue:
+		case e := <-q:
 			d.deliver(ctx, e)
 		default:
 			return
@@ -302,8 +331,10 @@ func (d *Dispatcher) deliver(ctx context.Context, e *event.Event) {
 			key = strconv.Itoa(i) + "|" + e.Scan.ID
 		}
 		if key != "" && e.Kind == event.ScanReport {
+			d.mu.Lock()
 			_, m.Quiet = d.alerted[key]
 			delete(d.alerted, key)
+			d.mu.Unlock()
 		}
 		var err error
 		for attempt, wait := range retryWaits {
@@ -335,6 +366,8 @@ const maxAlerted = 10000
 // markAlerted bounds the map, since sources can be spoofed and a scan whose
 // report never comes would otherwise leave its key behind.
 func (d *Dispatcher) markAlerted(key string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	if len(d.alerted) >= maxAlerted {
 		for k, t := range d.alerted {
 			if time.Since(t) > 2*time.Hour {
@@ -419,6 +452,9 @@ func compose(body, details string, limit int, fence string) string {
 	open, closing := "\n\n", ""
 	if fence != "" {
 		open, closing = "\n\n"+fence+"\n", "\n"+fence
+	}
+	if fence != "" {
+		details = codeSafe(details)
 	}
 	room := limit - len(body) - len(open) - len(closing)
 	if room < 200 {

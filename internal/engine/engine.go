@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -21,14 +22,21 @@ import (
 )
 
 type Options struct {
-	Hostname       string
-	Log            *slog.Logger
-	Store          *event.Store
-	Dispatcher     *notify.Dispatcher
-	Ban            *ban.Manager
-	Origin         *origin.Resolver
-	BanMin         event.Severity
-	BanOn          map[event.Kind]bool
+	Hostname   string
+	Log        *slog.Logger
+	Store      *event.Store
+	Dispatcher *notify.Dispatcher
+	Ban        *ban.Manager
+	Origin     *origin.Resolver
+	BanMin     event.Severity
+	BanOn      map[event.Kind]bool
+	// RequireHandshake bans a source only when it completed a TCP handshake
+	// with this host, which a forged address cannot. sshd logs only such
+	// connections, so its findings always qualify.
+	RequireHandshake bool
+	// Exempt says why an address must never be banned, such as this host's
+	// gateway or DNS resolver, or returns "".
+	Exempt         func(netip.Addr) string
 	Trusted        func(netip.Addr) bool
 	IsLocal        func(netip.Addr) bool
 	NotifyLogins   bool
@@ -53,19 +61,30 @@ type history struct {
 	failures  int
 	bannedAt  time.Time
 	seen      time.Time
+	// banning is the source's ban that has not finished yet.
+	banning *pendingBan
 }
 
 // Engine is the single place where detections become events: it correlates
 // SSH activity with earlier scans, bans, enriches the origin, stores, and
 // notifies. All state is owned by the Run goroutine.
 type Engine struct {
-	opt         Options
-	in          chan func(context.Context)
-	hist        map[netip.Addr]*history
-	seq         atomic.Uint64
-	handled     int
-	dropped     atomic.Int64
-	lastDropLog time.Time
+	opt          Options
+	in           chan func(context.Context)
+	hist         map[netip.Addr]*history
+	seq          atomic.Uint64
+	handled      int
+	dropped      atomic.Int64
+	droppedScans atomic.Int64
+	lastDropLog  time.Time
+
+	// Bans run on their own goroutine: a slow backend must not hold up
+	// detection. Each waits in waiting, oldest first, until its result or
+	// its deadline publishes the event that caused it.
+	bans    chan *pendingBan
+	results chan func()
+	waiting []*pendingBan
+	pending int // bans queued or running
 }
 
 func New(opt Options) *Engine {
@@ -81,10 +100,23 @@ func New(opt Options) *Engine {
 	if opt.TickEvery <= 0 {
 		opt.TickEvery = 5 * time.Second
 	}
-	return &Engine{opt: opt, in: make(chan func(context.Context), 1024), hist: map[netip.Addr]*history{}}
+	if opt.Exempt == nil {
+		opt.Exempt = func(netip.Addr) string { return "" }
+	}
+	return &Engine{opt: opt, in: make(chan func(context.Context), 1024), hist: map[netip.Addr]*history{},
+		bans: make(chan *pendingBan, maxPendingBans), results: make(chan func(), maxPendingBans)}
 }
 
-func (e *Engine) Scan(r *scan.Report) { e.in <- func(ctx context.Context) { e.handleScan(ctx, r) } }
+// Scan hands over a scan report. It never blocks, since the packet tracker
+// calls it from the capture loop: when the engine is behind, the report is
+// dropped and counted.
+func (e *Engine) Scan(r *scan.Report) {
+	select {
+	case e.in <- func(ctx context.Context) { e.handleScan(ctx, r) }:
+	default:
+		e.droppedScans.Add(1)
+	}
+}
 
 // Notice stores and notifies an event that is not about a source, such as a
 // setup warning.
@@ -94,25 +126,62 @@ func (e *Engine) SSH(f sshmon.Finding)   { e.in <- func(ctx context.Context) { e
 func (e *Engine) Run(ctx context.Context) {
 	tick := time.NewTicker(e.opt.TickEvery)
 	defer tick.Stop()
+	held := time.NewTicker(min(e.opt.TickEvery, time.Second))
+	defer held.Stop()
+	banCtx, stopBans := context.WithCancel(context.Background())
+	defer stopBans()
+	if e.opt.Ban != nil {
+		go e.banWorker(banCtx)
+	}
 	for {
 		select {
 		case fn := <-e.in:
 			fn(ctx)
 			e.gc()
+		case done := <-e.results:
+			done()
+		case now := <-held.C:
+			e.releaseDue(now)
 		case now := <-tick.C:
 			e.tick(ctx, now)
 		case <-ctx.Done():
-			for {
-				select {
-				case fn := <-e.in:
-					fn(context.Background())
-				default:
-					e.drain()
-					return
-				}
-			}
+			e.shutdown(stopBans)
+			return
 		}
 	}
+}
+
+// shutdown handles what is queued and waits a while for running bans, so
+// their events are stored with the outcome, then stores what is pending.
+func (e *Engine) shutdown(stopBans context.CancelFunc) {
+	bg := context.Background()
+	wait := time.NewTimer(banStopWait)
+	defer wait.Stop()
+	for {
+		select {
+		case fn := <-e.in:
+			fn(bg)
+			continue
+		case done := <-e.results:
+			done()
+			continue
+		default:
+		}
+		if e.pending == 0 {
+			break
+		}
+		select {
+		case fn := <-e.in:
+			fn(bg)
+		case done := <-e.results:
+			done()
+		case <-wait.C:
+			stopBans()
+			e.releaseDue(time.Now().Add(banWait))
+			e.pending = 0
+		}
+	}
+	e.drain()
 }
 
 func (e *Engine) gc() {
@@ -120,7 +189,7 @@ func (e *Engine) gc() {
 		return
 	}
 	for ip, h := range e.hist {
-		if time.Since(h.seen) > 24*time.Hour {
+		if time.Since(h.seen) > 24*time.Hour && h.banning == nil {
 			delete(e.hist, ip)
 		}
 	}
@@ -130,15 +199,17 @@ func (e *Engine) gc() {
 		return
 	}
 	for ip, h := range e.hist {
-		if time.Since(h.seen) > time.Hour {
+		if time.Since(h.seen) > time.Hour && h.banning == nil {
 			delete(e.hist, ip)
 		}
 	}
-	for ip := range e.hist {
+	for ip, h := range e.hist {
 		if len(e.hist) <= maxHistory*9/10 {
 			break
 		}
-		delete(e.hist, ip)
+		if h.banning == nil {
+			delete(e.hist, ip)
+		}
 	}
 }
 
@@ -252,9 +323,7 @@ func (e *Engine) handleScan(ctx context.Context, r *scan.Report) {
 	e.watchScan(ctx, r, ev, &o)
 	ev.Origin = &o
 	ev.Summary = "Source: " + o.String() + "\n" + ev.Summary
-	e.ban(ctx, ev, r.Source, h)
-	notifyIt := r.Final || e.opt.ScanProgress
-	e.publish(ev, notifyIt)
+	e.banThenPublish(ev, r.Source, h, r.Handshake, r.Final || e.opt.ScanProgress)
 }
 
 func (e *Engine) lookup(ctx context.Context, ip netip.Addr) event.Origin {
@@ -264,55 +333,149 @@ func (e *Engine) lookup(ctx context.Context, ip netip.Addr) event.Origin {
 	return e.opt.Origin.Lookup(ctx, ip)
 }
 
-func (e *Engine) ban(ctx context.Context, ev *event.Event, ip netip.Addr, h *history) {
-	if e.opt.Ban == nil || !ip.IsValid() || !e.opt.BanOn[ev.Kind] || ev.Severity < e.opt.BanMin {
-		return
+const (
+	// maxPendingBans bounds the bans queued for the backends; past it an
+	// event's source is not banned.
+	maxPendingBans = 256
+	// banStopWait is how long a clean stop waits for running bans.
+	banStopWait = 10 * time.Second
+)
+
+// banWait is how long an event waits for its ban's outcome before it is
+// published with the ban still pending; tests shorten it.
+var banWait = 5 * time.Second
+
+// pendingBan is a ban queued for the backends and the event that caused it.
+type pendingBan struct {
+	ip        netip.Addr
+	h         *history
+	ev        *event.Event
+	notify    bool
+	deadline  time.Time
+	published bool
+}
+
+func (e *Engine) banWorker(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case b := <-e.bans:
+			results, skipped := e.opt.Ban.Ban(ctx, b.ip, string(b.ev.Kind), b.ev.Title)
+			e.results <- func() { e.banned(b, results, skipped) }
+		}
 	}
-	if e.opt.Trusted(ip) || e.opt.IsLocal(ip) || ip.IsLoopback() {
-		ev.Actions = append(ev.Actions, "not banned: trusted or local address")
-		return
-	}
+}
+
+func (e *Engine) wantsBan(ev *event.Event) bool {
+	return e.opt.Ban != nil && e.opt.BanOn[ev.Kind] && ev.Severity >= e.opt.BanMin
+}
+
+// notBanned says why ip is not banned, or returns "". verified is whether
+// the address is proven: it completed a TCP handshake with this host.
+func (e *Engine) notBanned(ip netip.Addr, verified bool) string {
+	switch {
+	case e.opt.Trusted(ip) || e.opt.IsLocal(ip) || ip.IsLoopback():
+		return "trusted or local address"
 	// Probes can be spoofed from these; a ban on 0.0.0.0 would block DHCP.
-	if ip.IsUnspecified() || ip.IsMulticast() || ip == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
-		ev.Actions = append(ev.Actions, "not banned: not a host address")
+	case ip.IsUnspecified() || ip.IsMulticast() || ip == netip.AddrFrom4([4]byte{255, 255, 255, 255}):
+		return "not a host address"
+	}
+	if why := e.opt.Exempt(ip.Unmap()); why != "" {
+		return why
+	}
+	if e.opt.RequireHandshake && !verified {
+		return "no TCP handshake, so the source address may be forged"
+	}
+	return ""
+}
+
+// banThenPublish bans ev's source when the config says so and publishes ev
+// once the ban finished, or after banWait with the ban still pending.
+func (e *Engine) banThenPublish(ev *event.Event, ip netip.Addr, h *history, verified, notifyIt bool) {
+	if !ip.IsValid() || !e.wantsBan(ev) {
+		e.publish(ev, notifyIt)
 		return
 	}
-	if !h.bannedAt.IsZero() && time.Since(h.bannedAt) < time.Hour {
+	why := e.notBanned(ip, verified)
+	switch {
+	case why != "":
+		ev.Actions = append(ev.Actions, "not banned: "+why)
+	case h.banning != nil:
+		ev.Actions = append(ev.Actions, "ban pending")
+	case !h.bannedAt.IsZero() && time.Since(h.bannedAt) < time.Hour:
 		ev.Actions = append(ev.Actions, "already banned "+h.bannedAt.Format("15:04:05"))
+	case e.pending >= maxPendingBans:
+		ev.Actions = append(ev.Actions, "not banned: too many bans pending")
+		e.opt.Log.Warn("ban queue full", "ip", ip)
+	default:
+		b := &pendingBan{ip: ip, h: h, ev: ev, notify: notifyIt, deadline: time.Now().Add(banWait)}
+		h.banning = b
+		e.pending++
+		e.waiting = append(e.waiting, b)
+		e.bans <- b
 		return
 	}
-	results, skipped := e.opt.Ban.Ban(ctx, ip, string(ev.Kind), ev.Title)
-	if skipped {
-		return
+	e.publish(ev, notifyIt)
+}
+
+// releaseDue publishes the events whose ban is still running at now.
+func (e *Engine) releaseDue(now time.Time) {
+	n := 0
+	for n < len(e.waiting) && !e.waiting[n].deadline.After(now) {
+		b := e.waiting[n]
+		b.published = true
+		b.ev.Actions = append(b.ev.Actions, "ban pending")
+		e.publish(b.ev, b.notify)
+		n++
 	}
-	var done []string
+	e.waiting = e.waiting[n:]
+}
+
+// banned records a finished ban. The causing event carries its outcome
+// unless it went out while the ban was pending.
+func (e *Engine) banned(b *pendingBan, results []ban.Result, skipped bool) {
+	e.pending = max(e.pending-1, 0)
+	if b.h.banning == b {
+		b.h.banning = nil
+	}
+	if i := slices.Index(e.waiting, b); i >= 0 {
+		e.waiting = slices.Delete(e.waiting, i, i+1)
+	}
+	ev, ip, h := b.ev, b.ip, b.h
+	var acts, done []string
 	for _, r := range results {
-		if errors.Is(r.Err, ban.ErrIgnored) {
-			ev.Actions = append(ev.Actions, "not banned: "+r.Err.Error())
-			continue
-		}
-		if r.Err != nil {
+		switch {
+		case errors.Is(r.Err, ban.ErrIgnored):
+			acts = append(acts, "not banned: "+r.Err.Error())
+		case r.Err != nil:
 			e.opt.Log.Error("ban failed", "ip", ip, "via", r.Backend, "err", r.Err)
-			ev.Actions = append(ev.Actions, "ban failed ("+r.Backend+"): "+r.Err.Error())
-			continue
+			acts = append(acts, "ban failed ("+r.Backend+"): "+r.Err.Error())
+		default:
+			done = append(done, r.Backend)
 		}
-		done = append(done, r.Backend)
 	}
-	if len(done) == 0 {
+	if !skipped && len(done) > 0 {
+		h.bannedAt = time.Now()
+		via := strings.Join(done, ", ")
+		acts = append(acts, "banned via "+via)
+		if e.opt.Followup != nil {
+			e.opt.Followup.Banned(ip, h.bannedAt)
+			e.opt.Followup.Add(ip, followup.BanEntry(h.bannedAt, "banned via "+via+" ("+string(ev.Kind)+")"))
+		}
+		e.publish(&event.Event{
+			ID: e.id("ban"), Time: time.Now(), Kind: event.Ban, Severity: ev.Severity, Host: e.opt.Hostname,
+			Source: ip.String(), Title: "Banned " + ip.String(),
+			Summary: "Triggered by: " + ev.Title + "\nVia: " + via + " (" + string(ev.Kind) + ")", Origin: ev.Origin,
+		}, false)
+	}
+	if b.published {
 		return
 	}
-	h.bannedAt = time.Now()
-	via := strings.Join(done, ", ")
-	ev.Actions = append(ev.Actions, "banned via "+via)
-	if e.opt.Followup != nil {
-		e.opt.Followup.Banned(ip, h.bannedAt)
-		e.opt.Followup.Add(ip, followup.BanEntry(h.bannedAt, "banned via "+via+" ("+string(ev.Kind)+")"))
+	if !skipped {
+		ev.Actions = append(ev.Actions, acts...)
 	}
-	e.publish(&event.Event{
-		ID: e.id("ban"), Time: time.Now(), Kind: event.Ban, Severity: ev.Severity, Host: e.opt.Hostname,
-		Source: ip.String(), Title: "Banned " + ip.String(),
-		Summary: "Triggered by: " + ev.Title + "\nVia: " + via + " (" + string(ev.Kind) + ")", Origin: ev.Origin,
-	}, false)
+	e.publish(ev, b.notify)
 }
 
 func (e *Engine) publish(ev *event.Event, notifyIt bool) {
@@ -430,8 +593,9 @@ func (e *Engine) handleSSH(ctx context.Context, f sshmon.Finding) {
 		ev.Summary = "Source: " + src + "\n"
 	}
 	ev.Summary += strings.TrimRight(b.String(), "\n")
-	if ip.IsValid() && f.Kind != sshmon.FindLogin {
-		e.ban(ctx, ev, ip, h)
+	if f.Kind == sshmon.FindLogin {
+		e.publish(ev, notifyIt)
+		return
 	}
-	e.publish(ev, notifyIt)
+	e.banThenPublish(ev, ip, h, true, notifyIt)
 }

@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -104,7 +105,7 @@ func TestNoBanForNonHostAddresses(t *testing.T) {
 		BanOn: map[event.Kind]bool{event.ScanReport: true}, BanMin: event.Medium})
 	for _, ip := range []string{"0.0.0.0", "::", "255.255.255.255", "224.0.0.1", "ff02::1"} {
 		ev := ScanEvent(&scan.Report{Final: true, Source: netip.MustParseAddr(ip), Techniques: []scan.TechniqueSummary{{Flag: "-sS"}}}, "")
-		e.ban(context.Background(), ev, netip.MustParseAddr(ip), &history{})
+		e.banThenPublish(ev, netip.MustParseAddr(ip), &history{}, true, false)
 		if len(ev.Actions) != 1 || !strings.Contains(ev.Actions[0], "not banned") {
 			t.Errorf("%s: actions %v", ip, ev.Actions)
 		}
@@ -252,5 +253,144 @@ func TestAllowlistSilencesAllButLogins(t *testing.T) {
 	e := New(Options{Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Trusted: func(netip.Addr) bool { return true }})
 	if e.silenced(&event.Event{Kind: event.ScanFollowup, Severity: event.Critical, Source: trusted.String()}) {
 		t.Error("a critical event from the allowlist was silenced")
+	}
+}
+
+// slowBackend holds every ban until release is closed.
+type slowBackend struct {
+	release chan struct{}
+	calls   *atomic.Int32
+}
+
+func (b slowBackend) Name() string { return "slow" }
+func (b slowBackend) Close()       {}
+func (b slowBackend) Ban(ctx context.Context, _ ban.Request) error {
+	b.calls.Add(1)
+	select {
+	case <-b.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// A ban backend that does not answer holds up neither detection nor
+// notifications: events go out with the ban pending, and the bans are
+// recorded once the backend answers.
+func TestSlowBansDoNotStallTheEngine(t *testing.T) {
+	defer func(w time.Duration) { banWait = w }(banWait)
+	banWait = 50 * time.Millisecond
+	slow := slowBackend{release: make(chan struct{}), calls: &atomic.Int32{}}
+	r := newRig(t, filepath.Join(t.TempDir(), "events.jsonl"), fuCfg, func(o *Options) {
+		o.NotifyLogins = true
+		o.Ban = ban.NewManager(time.Hour, time.Hour, slow)
+		o.BanOn = map[event.Kind]bool{event.ScanReport: true}
+		o.BanMin = event.Low
+	})
+	r.start()
+	for i := range 20 {
+		r.e.Scan(scanFrom(netip.AddrFrom4([4]byte{203, 0, 113, byte(i + 1)})))
+	}
+	user := netip.MustParseAddr("198.51.100.7")
+	en, _ := sshmon.ParseMessage("Accepted publickey for alice from 198.51.100.7 port 5000 ssh2")
+	en.Time = time.Now()
+	r.e.SSH(sshmon.Finding{Kind: sshmon.FindLogin, Entry: en})
+	deadline := time.Now().Add(2 * time.Second)
+	for !r.rec.sentAbout(user)[event.SSHLogin] {
+		if time.Now().After(deadline) {
+			t.Fatalf("login not notified while bans were pending: %v", r.rec.kinds)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for time.Now().Before(deadline) && len(r.rec.sentAbout(netip.AddrFrom4([4]byte{203, 0, 113, 20}))) == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := slow.calls.Load(); n != 1 {
+		t.Errorf("%d bans started, want 1 at a time", n)
+	}
+	close(slow.release)
+	got := r.stop()
+	reports := ofKind(got, event.ScanReport)
+	if len(reports) != 20 {
+		t.Fatalf("%d scan reports stored, want 20", len(reports))
+	}
+	for _, ev := range reports {
+		if acts := strings.Join(ev.Actions, " | "); acts != "ban pending" {
+			t.Errorf("%s: actions %q", ev.Source, acts)
+		}
+	}
+	if n := len(ofKind(got, event.Ban)); n != 20 {
+		t.Errorf("%d ban events, want 20", n)
+	}
+}
+
+// Scan is called from the capture loop and must never wait for the engine.
+func TestScanNeverBlocks(t *testing.T) {
+	e := New(Options{Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	done := make(chan struct{})
+	go func() {
+		for range 3000 {
+			e.Scan(scanFrom(fuSrc))
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Scan blocked with the engine not running")
+	}
+	if n := e.droppedScans.Load(); n != 3000-int64(cap(e.in)) {
+		t.Errorf("%d reports dropped", n)
+	}
+}
+
+// Raw probes can carry any source address, so with require_handshake only a
+// scanner that completed a handshake, or one sshd logged, is banned, and
+// never the host's gateway or resolver.
+func TestBanRequiresProvenSource(t *testing.T) {
+	forged, proven, brute, gateway := netip.MustParseAddr("203.0.113.1"), netip.MustParseAddr("203.0.113.2"),
+		netip.MustParseAddr("203.0.113.3"), netip.MustParseAddr("192.0.2.1")
+	var bans int
+	r := newRig(t, filepath.Join(t.TempDir(), "events.jsonl"), fuCfg, func(o *Options) {
+		o.Ban = ban.NewManager(time.Hour, time.Hour, countingBackend{&bans})
+		o.BanOn = map[event.Kind]bool{event.ScanReport: true, event.SSHBruteforce: true}
+		o.BanMin = event.Medium
+		o.RequireHandshake = true
+		o.Exempt = func(a netip.Addr) string {
+			if a == gateway {
+				return "gateway of this host"
+			}
+			return ""
+		}
+	})
+	r.start()
+	r.e.Scan(scanFrom(forged))
+	shook := scanFrom(proven)
+	shook.Handshake = true
+	r.e.Scan(shook)
+	fail := failure(t, "Failed password for root from "+brute.String()+" port 5001 ssh2")
+	fail.Kind, fail.Failures, fail.Since = sshmon.FindBruteforce, 10, time.Now()
+	r.e.SSH(fail)
+	gw := scanFrom(gateway)
+	gw.Handshake = true
+	r.e.Scan(gw)
+	got := r.stop()
+	want := map[string]string{
+		forged.String():  "not banned: no TCP handshake, so the source address may be forged",
+		proven.String():  "banned via count",
+		brute.String():   "banned via count",
+		gateway.String(): "not banned: gateway of this host",
+	}
+	for _, ev := range got {
+		if ev.Kind != event.ScanReport && ev.Kind != event.SSHBruteforce {
+			continue
+		}
+		if acts := strings.Join(ev.Actions, " | "); acts != want[ev.Source] {
+			t.Errorf("%s %s: actions %q, want %q", ev.Kind, ev.Source, acts, want[ev.Source])
+		}
+		delete(want, ev.Source)
+	}
+	if len(want) > 0 || bans != 2 {
+		t.Errorf("missing %v, %d bans", want, bans)
 	}
 }
