@@ -174,6 +174,12 @@ func TestShareAndWhitelists(t *testing.T) {
 	if !errors.Is(err, ban.ErrIgnored) || !strings.Contains(err.Error(), "10.0.0.0/8") || l.alerts.Load() != 0 {
 		t.Fatalf("whitelisted: %v (alerts %d)", err, l.alerts.Load())
 	}
+	if why, ok := c.Exempt(netip.MustParseAddr("::1")); !ok || !strings.HasPrefix(why, "CrowdSec whitelist ") || !strings.HasSuffix(why, "(::1/128)") {
+		t.Errorf("Exempt(::1) = %q, %v", why, ok)
+	}
+	if _, ok := c.Exempt(netip.MustParseAddr("198.51.100.9")); ok {
+		t.Error("198.51.100.9 exempt")
+	}
 	if err := c.Ban(context.Background(), ban.Request{IP: netip.MustParseAddr("198.51.100.9"), Kind: "scan_report"}); err != nil {
 		t.Fatal(err)
 	}

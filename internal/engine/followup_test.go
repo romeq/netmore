@@ -19,8 +19,9 @@ import (
 )
 
 type recorder struct {
-	mu    sync.Mutex
-	kinds []event.Kind
+	mu      sync.Mutex
+	kinds   []event.Kind
+	sources []string
 }
 
 func (r *recorder) Name() string { return "rec" }
@@ -28,6 +29,11 @@ func (r *recorder) Send(_ context.Context, m notify.Message) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.kinds = append(r.kinds, m.Kind)
+	src := ""
+	if m.Event != nil {
+		src = m.Event.Source
+	}
+	r.sources = append(r.sources, src)
 	return nil
 }
 

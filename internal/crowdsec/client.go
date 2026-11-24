@@ -325,11 +325,19 @@ func readWhitelists(dir string) []whitelisted {
 	return out
 }
 
+// Exempt reports whether a CrowdSec parser whitelist covers ip.
+func (c *Client) Exempt(ip netip.Addr) (string, bool) {
+	if w, ok := c.whitelistedBy(ip.Unmap()); ok {
+		return fmt.Sprintf("CrowdSec whitelist %s (%s)", w.file, w.prefix), true
+	}
+	return "", false
+}
+
 // Ban posts an alert carrying a ban decision for r.IP. The LAPI stores the
 // decision as given; profiles do not change it.
 func (c *Client) Ban(ctx context.Context, r ban.Request) error {
-	if w, ok := c.whitelistedBy(r.IP.Unmap()); ok {
-		return fmt.Errorf("%w by CrowdSec whitelist %s (%s)", ban.ErrIgnored, w.file, w.prefix)
+	if why, ok := c.Exempt(r.IP); ok {
+		return fmt.Errorf("%w by %s", ban.ErrIgnored, why)
 	}
 	ip := r.IP.Unmap().String()
 	scenario := "netmore/" + r.Kind

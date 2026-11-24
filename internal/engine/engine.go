@@ -319,6 +319,10 @@ func (e *Engine) publish(ev *event.Event, notifyIt bool) {
 	if ev.ID == "" {
 		ev.ID = e.id(string(ev.Kind))
 	}
+	if notifyIt && e.opt.Dispatcher != nil && e.silenced(ev) {
+		notifyIt = false
+		ev.Actions = append(ev.Actions, "not notified: in allowlist")
+	}
 	if e.opt.Store != nil {
 		if err := e.opt.Store.Append(ev); err != nil {
 			e.opt.Log.Error("store event", "err", err)
@@ -332,6 +336,18 @@ func (e *Engine) publish(ev *event.Event, notifyIt bool) {
 	if notifyIt && e.opt.Dispatcher != nil {
 		e.opt.Dispatcher.Submit(ev)
 	}
+}
+
+// silenced reports whether ev comes from the allowlist. A login or a critical
+// event is never silenced: a trusted network can still hold a compromised
+// host. Ban backends' own exemptions (ignoreip, CrowdSec whitelists) stop
+// bans only, since stock configs exempt whole private ranges.
+func (e *Engine) silenced(ev *event.Event) bool {
+	if ev.Kind == event.SSHLogin || ev.Severity >= event.Critical {
+		return false
+	}
+	ip, err := netip.ParseAddr(ev.Source)
+	return err == nil && e.opt.Trusted(ip)
 }
 
 func (e *Engine) handleSSH(ctx context.Context, f sshmon.Finding) {
