@@ -57,9 +57,12 @@ Nmap done: 1 IP address (1 host up) scanned in 32.74 seconds
 **Probe/response matching.** The tracker keeps one session per source address and a flow
 table keyed by initiator → responder. Every probe is classified when it arrives, and the
 host's answer (SYN-ACK, RST, UDP reply, ICMP unreachable with the quoted original
-datagram) is matched back to it. Port states then follow nmap's own rules per technique
-(e.g. FIN scan: RST → `closed`, silence → `open|filtered`; UDP: ICMP port-unreachable →
-`closed`). States with more than 25 ports collapse into a `Not shown:` line, as nmap does.
+datagram) is matched back to it. Probes split into IP fragments (`-f`, `--mtu`) are
+reassembled as the host's stack does: only complete datagrams count, and a fragment that
+overlaps part of another discards the datagram. Port states then follow nmap's own rules
+per technique (e.g. FIN scan: RST → `closed`, silence → `open|filtered`; UDP: ICMP
+port-unreachable → `closed`). States with more than 25 ports collapse into a `Not shown:`
+line, as nmap does.
 
 **Why the reconstruction is the attacker's view.** On Linux, packet capture sees inbound
 packets *before* netfilter and outbound packets *after* it. So probes are recorded even
@@ -79,8 +82,9 @@ scans still add up.
 500 000 flows and ICMP probes, and 1 048 576 targets and port records in all (262 144 per
 source). When the records run out, sources that never became scanners are dropped first,
 then the largest running scan is reported early; a report that hit its source's limit says
-so in a note. For linking SSH activity to earlier scans and bans, the last 24 hours of up to
-100 000 sources are remembered.
+so in a note. At most 1024 fragmented datagrams per interface are reassembled at a time.
+For linking SSH activity to earlier scans and bans, the last 24 hours of up to 100 000
+sources are remembered.
 
 ## What is recognised
 
@@ -97,6 +101,7 @@ so in a note. For linking SSH activity to earlier scans and bans, the last 24 ho
 | OS detection `-O` | the 16-probe set: SEQ1–6 (TSval 0xFFFFFFFF, windows 1/63/4/4/16/512), ECN (win 3, urg 0xF7F5), T2–T7, IE1/IE2 (ICMP code 9), U1 (300 × `C`). Sent to more than 4 ports of a target, the same shapes are a port scan, reported from the first probe | probes answered; whether a fingerprint was obtainable; this host's OS as exposed |
 | Version detection `-sV` | nmap service probes (`GET / HTTP/1.0`, `HTTPOptions`, `GenericLines`, the `nice ports,/Trinity.txt.bak` 404 probe, `SIPOptions`, `mstshash=nmap`, RPC/X11/LPD probes), and repeat connections to found ports (NULL-probe banner grabs) | VERSION column from what this host sent back – see [Service versions](#service-versions) |
 | NSE `-sC` / `--script` | `Nmap Scripting Engine` User-Agent, `nmaplowercheck`, `SSH-…-Nmap-…` client idents, default-script paths (`/robots.txt`, `OPTIONS`, `PROPFIND`, `/.git/HEAD`). Version-category scripts run by plain `-sV` (`/HNAP1`, `/evox/about`, `POST /sdk`) are not mistaken for `-sC` | HTTP requests and SSH client strings listed |
+| Fragmentation `-f` `--mtu` | probes in IP fragments, reassembled first | `-f` in the command, a note with the count |
 | Timing `-T0`…`-T2` | median gap between probes (5 min / 15 s / 0.4 s) | `-T3`/`-T4`/`-T5` reported as a probe rate |
 | Port selection | contiguous ranges → `-p a-b`, 65 535 → `-p-`, ~1000 non-contiguous → default top ports, ~100 → `-F` | |
 | Decoys `-D` / distributed scans | several sources sending the same probe order at the same moment | up to 32 listed; note that spoofed sources may be innocent |
@@ -881,9 +886,9 @@ and NetMore's report showed the same, delivered to a local ntfy server.
 - `auth.log` and `secure` hold whatever any local user sends to syslog as `sshd`
   (`logger -t sshd …`), so on hosts with untrusted local users brute-force bans from these
   files can be forged; journald entries cannot (see above).
-- Fragmented probes (`-f`), SCTP scans (`-sY`/`-sZ`) and nmap's IPv6 OS-detection probe
-  set are not specifically recognised. IPv6 port scans are, including probes behind
-  hop-by-hop, routing or destination-options headers and unfragmented fragment headers.
+- SCTP scans (`-sY`/`-sZ`) and nmap's IPv6 OS-detection probe set are not specifically
+  recognised. IPv6 port scans are, including probes behind hop-by-hop, routing or
+  destination-options headers and fragmented ones.
 - `-T3`, `-T4` and `-T5` overlap; they are reported as a probe rate.
 - Plain `-sU` already sends nmap's protocol payloads (NTP, SNMP, DNS `version.bind`), so
   UDP traffic alone cannot reveal `-sV`. UDP versions are shown when the same scan also ran

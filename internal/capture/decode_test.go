@@ -211,13 +211,17 @@ func TestDecodeIPv6ExtensionHeaders(t *testing.T) {
 		"destination options":  {60, pad(6), true, 6},
 		"routing then options": {43, append([]byte{60, 0, 0, 0, 0, 0, 0, 0}, pad(6)...), true, 6},
 		"atomic fragment":      {44, []byte{6, 0, 0, 0, 0, 0, 0, 1}, true, 6},
-		"first fragment":       {44, []byte{6, 0, 0, 1, 0, 0, 0, 1}, false, 6},
-		"later fragment":       {44, []byte{6, 0, 0, 8, 0, 0, 0, 1}, false, 6},
 		"truncated options":    {60, []byte{6, 4, 1, 4, 0, 0, 0, 0}, false, 60},
 	} {
 		p, ok := NewDecoder(layers.LinkTypeRaw, 512).Decode(ip6raw(src, dst, tc.first, tc.exts, syn), time.Unix(1, 0))
 		if !ok || (p.TCP != nil) != tc.tcp || p.Proto != tc.proto || tc.tcp && (p.DstPort != 22 || p.TCP.Flags != packet.SYN) {
-			t.Errorf("%s: ok=%v proto=%d tcp=%+v", name, ok, p.Proto, p.TCP)
+			t.Errorf("%s: ok=%v %+v", name, ok, p)
+		}
+	}
+	// Until a datagram is complete, its fragments decode to nothing.
+	for name, ext := range map[string][]byte{"first fragment": {6, 0, 0, 1, 0, 0, 0, 1}, "later fragment": {6, 0, 0, 8, 0, 0, 0, 1}} {
+		if p, ok := NewDecoder(layers.LinkTypeRaw, 512).Decode(ip6raw(src, dst, 44, ext, syn), time.Unix(1, 0)); ok {
+			t.Errorf("%s: decoded %+v", name, p)
 		}
 	}
 	// An ICMPv6 error quoting such a probe names the probe's transport.
@@ -248,6 +252,13 @@ func FuzzDecode(f *testing.F) {
 	f.Add(uint8(1), ip6raw(src, dst, 44, []byte{60, 0, 0, 0, 0, 0, 0, 1}, []byte{6, 0, 1, 4, 0, 0, 0, 0}))
 	f.Add(uint8(1), ip6raw(src, dst, 58, nil, []byte{1, 4, 0, 0, 0, 0, 0, 0, 0x60}))
 	f.Add(uint8(2), []byte{0, 0, 0, 2, 0x45, 0, 0, 20})
+	// Fragments of one datagram, concatenated: the fuzzer splits and
+	// reorders them across inputs, which share the decoders.
+	for _, v6 := range []bool{false, true} {
+		for _, fr := range fragments(synDatagram(t, v6), 8) {
+			f.Add(uint8(1), fr)
+		}
+	}
 	links := []layers.LinkType{layers.LinkTypeEthernet, layers.LinkTypeRaw, layers.LinkTypeNull, layers.LinkTypeLoop,
 		layers.LinkTypeLinuxSLL, layers.LinkTypeLinuxSLL2, layers.LinkTypeIPv4, layers.LinkTypeIPv6, 12, 14}
 	decoders := make([]*Decoder, len(links))
@@ -257,6 +268,9 @@ func FuzzDecode(f *testing.F) {
 	f.Fuzz(func(t *testing.T, link uint8, frame []byte) {
 		d := decoders[int(link)%len(decoders)]
 		p, ok := d.Decode(frame, time.Unix(1, 0))
+		if len(d.frags.queues) > maxFragQueues || len(d.frags.order) > 2*maxFragQueues {
+			t.Fatalf("%d fragmented datagrams held", len(d.frags.queues))
+		}
 		if !ok {
 			return
 		}

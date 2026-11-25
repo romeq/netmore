@@ -233,6 +233,7 @@ type Session struct {
 	order       []portKey
 	probeTimes  []time.Time
 	probes      int
+	fragmented  int // probes that arrived as IP fragments
 	distinct    map[distinctKey]struct{}
 	sigs        map[string]int
 	os          map[string]*osProbe
@@ -326,6 +327,9 @@ func (s *Session) confirm(tg *target, rec *record) {
 
 func (s *Session) countProbe(p *packet.Packet, raw bool) {
 	s.probes++
+	if p.Fragmented {
+		s.fragmented++
+	}
 	if len(s.probeTimes) < maxTimes {
 		s.probeTimes = append(s.probeTimes, p.Time)
 	}

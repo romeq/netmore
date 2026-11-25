@@ -1,10 +1,15 @@
 package scan
 
 import (
+	"encoding/binary"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gopacket/gopacket"
+	"github.com/gopacket/gopacket/layers"
+
+	"github.com/romeq/netmore/internal/capture"
 	"github.com/romeq/netmore/internal/packet"
 )
 
@@ -72,5 +77,40 @@ func TestOSDetectionAddsNoPorts(t *testing.T) {
 	}
 	if r.PortsProbed != 12 || len(r.Techniques) != 1 || portOf(r, 1, "tcp") != nil || portOf(r, 40125, "udp") != nil {
 		t.Errorf("%d ports probed, techniques %+v", r.PortsProbed, r.Techniques)
+	}
+}
+
+// and answers them, so the scan is reconstructed from the datagrams.
+func TestFragmentedScan(t *testing.T) {
+	dec := capture.NewDecoder(layers.LinkTypeRaw, 512)
+	s := newSim(t, true)
+	for port := uint16(1); port <= 20; port++ {
+		ip := &layers.IPv4{Version: 4, TTL: 50, Id: port, Protocol: layers.IPProtocolTCP, SrcIP: attacker.AsSlice(), DstIP: host.AsSlice()}
+		tcp := &layers.TCP{SrcPort: 41000, DstPort: layers.TCPPort(port), SYN: true, Seq: 77, Window: 1024,
+			Options: []layers.TCPOption{{OptionType: layers.TCPOptionKindMSS, OptionLength: 4, OptionData: []byte{0x05, 0xb4}}}}
+		_ = tcp.SetNetworkLayerForChecksum(ip)
+		buf := gopacket.NewSerializeBuffer()
+		if err := gopacket.SerializeLayers(buf, gopacket.SerializeOptions{FixLengths: true}, ip, tcp); err != nil {
+			t.Fatal(err)
+		}
+		dg := buf.Bytes()
+		for off := 20; off < len(dg); off += 8 {
+			end := min(off+8, len(dg))
+			f := append(append([]byte(nil), dg[:20]...), dg[off:end]...)
+			binary.BigEndian.PutUint16(f[2:4], uint16(len(f)))
+			fo := uint16(off-20) / 8
+			if end < len(dg) {
+				fo |= 0x2000
+			}
+			binary.BigEndian.PutUint16(f[6:8], fo)
+			if p, ok := dec.Decode(f, s.now); ok {
+				s.tr.Handle(p)
+			}
+		}
+		s.tcp(host, port, attacker, 41000, packet.RST|packet.ACK, 0, 64, nil, "")
+	}
+	r := s.final()
+	if r.Command != "nmap -sS -f -p 1-20 10.0.0.5" || r.Count("closed") != 20 {
+		t.Errorf("command %q, states %v", r.Command, r.Targets[0].States)
 	}
 }

@@ -41,9 +41,12 @@ type Report struct {
 	Decoys         []netip.Addr       `json:"decoys,omitempty"`
 	// Handshake is true once the source completed a TCP handshake with this
 	// host, which proves its address; any other probe can be forged.
-	Handshake bool     `json:"handshake,omitempty"`
-	Notes     []string `json:"notes,omitempty"`
-	Output    string   `json:"output"`
+	Handshake bool `json:"handshake,omitempty"`
+	// Fragmented is true when most probes arrived as IP fragments (-f,
+	// --mtu), which the host reassembled.
+	Fragmented bool     `json:"fragmented,omitempty"`
+	Notes      []string `json:"notes,omitempty"`
+	Output     string   `json:"output"`
 }
 
 type TechniqueSummary struct {
@@ -171,14 +174,15 @@ func absDur(d time.Duration) time.Duration {
 
 func (t *Tracker) build(s *Session, final bool) *Report {
 	r := &Report{
-		ID:        s.id,
-		Final:     final,
-		Source:    s.src,
-		SourceMAC: s.mac,
-		Start:     s.first,
-		End:       s.last,
-		Probes:    s.probes,
-		Handshake: s.handshakes > 0,
+		ID:         s.id,
+		Final:      final,
+		Source:     s.src,
+		SourceMAC:  s.mac,
+		Start:      s.first,
+		End:        s.last,
+		Probes:     s.probes,
+		Handshake:  s.handshakes > 0,
+		Fragmented: s.fragmented > 0 && s.fragmented*2 >= s.probes,
 	}
 
 	excluded := map[*record]bool{}
@@ -651,6 +655,9 @@ func command(r *Report, timingFlag string, tcp, udp map[uint16]bool) string {
 	if timingFlag != "" {
 		args = append(args, timingFlag)
 	}
+	if r.Fragmented {
+		args = append(args, "-f")
+	}
 	raw := false
 	for _, t := range r.Techniques {
 		if t.Flag != "-sT" {
@@ -706,6 +713,9 @@ func notes(s *Session, r *Report) []string {
 	}
 	if s.halfOpen > 0 {
 		out = append(out, fmt.Sprintf("scanner's kernel reset %d half-open connections (SYN-ACK answered with RST)", s.halfOpen))
+	}
+	if s.fragmented > 0 {
+		out = append(out, fmt.Sprintf("%d probes arrived as IP fragments (-f or --mtu), which the host reassembled", s.fragmented))
 	}
 	if r.Traceroute {
 		out = append(out, "traceroute probes seen (--traceroute or -A)")
