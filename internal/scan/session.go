@@ -100,6 +100,9 @@ type record struct {
 	reason       string
 	window       uint16
 	needsConfirm bool
+	// os marks a record only OS-detection-shaped probes went to; see
+	// Tracker.osProbe.
+	os bool
 }
 
 func (r *record) respond(resp Response, reason string, window uint16) {
@@ -182,6 +185,11 @@ type target struct {
 	services map[portKey]Service
 	up       bool
 	rtts     []time.Duration
+	// The ports and probes of OS-detection-shaped probes, until they reach
+	// more ports than OS detection uses: then osScan is set.
+	osPorts map[portKey]struct{}
+	osNames map[string]int
+	osScan  bool
 }
 
 func (tg *target) rtt(d time.Duration) {
@@ -189,6 +197,10 @@ func (tg *target) rtt(d time.Duration) {
 		tg.rtts = append(tg.rtts, d)
 	}
 }
+
+// osOnly reports whether rec stays out of the report: only OS detection's
+// probes went to it.
+func (tg *target) osOnly(rec *record) bool { return rec.os && !tg.osScan }
 
 func (tg *target) service(k portKey, svc Service) {
 	if svc.score() > tg.services[k].score() {

@@ -232,7 +232,7 @@ func (t *Tracker) build(s *Session, final bool) *Report {
 		var udp []*record
 		for _, tg := range s.targets {
 			for _, rec := range tg.recs {
-				if rec.tech == TechUDP && !rec.needsConfirm {
+				if rec.tech == TechUDP && !rec.needsConfirm && !tg.osOnly(rec) {
 					udp = append(udp, rec)
 				}
 			}
@@ -254,7 +254,7 @@ func (t *Tracker) build(s *Session, final bool) *Report {
 	for _, tg := range s.sortedTargets() {
 		var recs []*record
 		for _, rec := range tg.recs {
-			if excluded[rec] || rec.needsConfirm {
+			if excluded[rec] || rec.needsConfirm || tg.osOnly(rec) {
 				continue
 			}
 			recs = append(recs, rec)
