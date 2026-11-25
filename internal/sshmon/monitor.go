@@ -2,12 +2,13 @@ package sshmon
 
 import (
 	"cmp"
-	"net/netip"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/romeq/netmore/internal/netgroup"
 )
 
 type Kind string
@@ -30,6 +31,9 @@ type Finding struct {
 	Since         time.Time      `json:"since,omitzero"`
 	PriorFailures int            `json:"prior_failures,omitempty"`
 	Nmap          bool           `json:"nmap,omitempty"`
+	// Net is the network whose failures were counted together with the
+	// entry's address (an IPv6 /64), when it holds more than one address.
+	Net string `json:"net,omitempty"`
 }
 
 // TopUsers returns the most-tried user names, most frequent first.
@@ -59,6 +63,9 @@ type Config struct {
 	// FinalCounts emits a closing brute-force finding with the full count
 	// when a source goes quiet or on Flush (offline analysis).
 	FinalCounts bool
+	// Group decides which addresses' failures add up (an IPv6 /64); the
+	// zero value counts each address on its own.
+	Group netgroup.Grouper
 }
 
 type mark struct {
@@ -72,7 +79,9 @@ type source struct {
 	next    int
 	alerted int
 	last    time.Time
-	used    int // t.ops when last touched
+	used    int   // t.ops when last touched
+	entry   Entry // the latest failure
+	net     string
 }
 
 type conn struct {
@@ -117,15 +126,32 @@ func NewTracker(cfg Config, emit func(Finding)) *Tracker {
 
 func connKey(e Entry) string { return e.Remote + "#" + strconv.Itoa(e.Port) }
 
+// sourceKey names the source whose failures e adds to, and returns its
+// network when that holds more than one address.
+func (t *Tracker) sourceKey(e Entry) (key, net string) {
+	if !e.Addr.IsValid() {
+		return e.Remote, ""
+	}
+	if g := t.cfg.Group.Of(e.Addr); netgroup.Wide(g) {
+		return g.String(), g.String()
+	}
+	return e.Remote, ""
+}
+
 func (t *Tracker) Handle(e Entry) {
 	if t.ops++; t.ops%512 == 0 {
 		t.gc(e.Time)
 	}
 	switch e.Type {
 	case Accepted:
-		prior, users := t.failures(e.Remote, e.Time)
+		key, net := t.sourceKey(e)
+		prior, users := t.failures(key, e.Time)
 		delete(t.conns, connKey(e))
-		t.emit(Finding{Kind: FindLogin, Entry: e, PriorFailures: prior, Users: users})
+		f := Finding{Kind: FindLogin, Entry: e, PriorFailures: prior, Users: users}
+		if prior > 0 {
+			f.Net = net
+		}
+		t.emit(f)
 	case Failed:
 		c := t.conn(e)
 		c.failed += e.Repeat
@@ -228,15 +254,17 @@ func copyUsers(m map[string]int) map[string]int {
 }
 
 func (t *Tracker) fail(e Entry, n int) {
-	s := t.src[e.Remote]
+	key, net := t.sourceKey(e)
+	s := t.src[key]
 	if s == nil {
 		if len(t.src) >= maxSources {
 			evictOldest(t.src, func(s *source) int { return s.used }, t.closeSource)
 		}
-		s = &source{users: map[string]int{}, next: t.cfg.Threshold}
-		t.src[e.Remote] = s
+		s = &source{users: map[string]int{}, next: t.cfg.Threshold, net: net}
+		t.src[key] = s
 	}
 	s.used = t.ops
+	s.entry = e
 	t.prune(s, e.Time)
 	if k := len(s.marks) - 1; k >= 0 && (len(s.marks) >= maxMarks || !e.Time.Before(s.marks[k].at) && e.Time.Sub(s.marks[k].at) < time.Second) {
 		s.marks[k].n += n
@@ -264,7 +292,7 @@ func (t *Tracker) fail(e Entry, n int) {
 	if total >= s.next {
 		s.next = total * 2
 		s.alerted = total
-		t.emit(Finding{Kind: FindBruteforce, Entry: e, Failures: total, Users: copyUsers(s.users), Since: s.marks[0].at})
+		t.emit(Finding{Kind: FindBruteforce, Entry: e, Failures: total, Users: copyUsers(s.users), Since: s.marks[0].at, Net: s.net})
 	}
 }
 
@@ -287,9 +315,8 @@ func (t *Tracker) closeSource(remote string, s *source) {
 		return
 	}
 	s.alerted = total
-	e := Entry{Time: s.last, Type: Failed, Remote: remote}
-	e.Addr, _ = netip.ParseAddr(strings.Trim(remote, "[]"))
-	t.emit(Finding{Kind: FindBruteforce, Entry: e, Failures: total, Users: copyUsers(s.users), Since: s.marks[0].at})
+	e := Entry{Time: s.last, Type: Failed, Remote: s.entry.Remote, Addr: s.entry.Addr}
+	t.emit(Finding{Kind: FindBruteforce, Entry: e, Failures: total, Users: copyUsers(s.users), Since: s.marks[0].at, Net: s.net})
 }
 
 func (t *Tracker) gc(now time.Time) {

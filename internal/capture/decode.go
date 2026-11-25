@@ -32,10 +32,13 @@ type Decoder struct {
 
 	p4, p6  *gopacket.DecodingLayerParser
 	decoded []gopacket.LayerType
+	frags   *defrag
 }
 
 func NewDecoder(link layers.LinkType, maxPayload int) *Decoder {
-	d := &Decoder{link: link, maxPayload: maxPayload}
+	// A reassembled datagram keeps its transport header and what Decode
+	// keeps of the payload.
+	d := &Decoder{link: link, maxPayload: maxPayload, frags: newDefrag(maxPayload + 128)}
 	d.route.typ, d.dstopts.typ, d.frag.typ = layers.LayerTypeIPv6Routing, layers.LayerTypeIPv6Destination, layers.LayerTypeIPv6Fragment
 	ls := []gopacket.DecodingLayer{&d.ip4, &d.ip6, &d.route, &d.dstopts, &d.frag, &d.tcp, &d.udp, &d.icmp4, &d.icmp6, &d.payload}
 	d.p4 = gopacket.NewDecodingLayerParser(layers.LayerTypeIPv4, ls...)
@@ -173,6 +176,13 @@ func (d *Decoder) Decode(data []byte, ts time.Time) (*packet.Packet, bool) {
 	if len(ipdata) < 20 {
 		return nil, false
 	}
+	fragmented := false
+	if f, ok := fragmentOf(ipdata); ok {
+		if ipdata = d.frags.add(f, ts); ipdata == nil {
+			return nil, false
+		}
+		fragmented = true
+	}
 	parser := d.p4
 	if ipdata[0]>>4 == 6 {
 		parser = d.p6
@@ -185,7 +195,7 @@ func (d *Decoder) Decode(data []byte, ts time.Time) (*packet.Packet, bool) {
 		return nil, false
 	}
 
-	p := &packet.Packet{Time: ts, SrcMAC: mac}
+	p := &packet.Packet{Time: ts, SrcMAC: mac, Fragmented: fragmented}
 	var transportPayload []byte
 	for _, lt := range d.decoded {
 		switch lt {

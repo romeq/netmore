@@ -65,16 +65,17 @@ func (j *Jail) RefreshIgnore(ctx context.Context) {
 	}
 }
 
-func (j *Jail) ignored(ip netip.Addr) (netip.Prefix, bool) {
+// ignored returns the ignoreip entry that overlaps net, which may be a
+// single address.
+func (j *Jail) ignored(net netip.Prefix) (netip.Prefix, bool) {
 	j.ignoreMu.Lock()
 	defer j.ignoreMu.Unlock()
 	if time.Since(j.ignoreAt) > ignoreRefresh && !j.refreshing {
 		j.refreshing = true
 		go j.RefreshIgnore(context.Background())
 	}
-	ip = ip.Unmap()
 	for _, p := range j.ignore {
-		if p.Contains(ip) {
+		if p.Overlaps(net) {
 			return p, true
 		}
 	}
@@ -145,13 +146,18 @@ func clean(s string) string {
 
 // Exempt reports whether the jail's ignoreip covers ip.
 func (j *Jail) Exempt(ip netip.Addr) (string, bool) {
-	if p, ok := j.ignored(ip); ok {
+	ip = ip.Unmap()
+	if p, ok := j.ignored(netip.PrefixFrom(ip, ip.BitLen())); ok {
 		return fmt.Sprintf("%s (ignoreip %s)", j.Name(), p), true
 	}
 	return "", false
 }
 
-// Ban asks fail2ban to ban r.IP, unless the jail's ignoreip covers it.
+// Ban asks fail2ban to ban r.IP, unless the jail's ignoreip covers it, and
+// r.Net with `banip` unless ignoreip overlaps it. fail2ban's own filter
+// syntax for the ban log cannot match a network on every version, so the
+// log holds addresses only; and a ban action that cannot block a network
+// (nftables before fail2ban 1.1) logs its failure in fail2ban's log.
 func (j *Jail) Ban(ctx context.Context, r ban.Request) error {
 	if why, ok := j.Exempt(r.IP); ok {
 		return fmt.Errorf("%w by %s", ban.ErrIgnored, why)
@@ -167,15 +173,34 @@ func (j *Jail) Ban(ctx context.Context, r ban.Request) error {
 		}
 	}
 	if j.cfg.Mode != "log" {
-		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		out, err := j.run(ctx, j.cfg.Client, "set", j.cfg.Jail, "banip", r.IP.String())
-		cancel()
-		if err != nil {
-			errs = append(errs, fmt.Sprintf("%s: %v: %s", j.cfg.Client, err, strings.TrimSpace(string(out))))
+		if err := j.banip(ctx, r.IP.String()); err != nil {
+			errs = append(errs, err.Error())
 		}
 	}
 	if len(errs) > 0 {
 		return fmt.Errorf("ban %s: %s", r.IP, strings.Join(errs, "; "))
+	}
+	if !r.Net.IsValid() {
+		return nil
+	}
+	if j.cfg.Mode == "log" {
+		return fmt.Errorf("%w: fail2ban log mode bans single addresses, not %s", ban.ErrAddressOnly, r.Net)
+	}
+	if p, ok := j.ignored(r.Net); ok {
+		return fmt.Errorf("%w: ignoreip %s is in %s", ban.ErrAddressOnly, p, r.Net)
+	}
+	if err := j.banip(ctx, r.Net.String()); err != nil {
+		return fmt.Errorf("%w: %s: %v", ban.ErrAddressOnly, r.Net, err)
+	}
+	return nil
+}
+
+func (j *Jail) banip(ctx context.Context, target string) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	out, err := j.run(ctx, j.cfg.Client, "set", j.cfg.Jail, "banip", target)
+	if err != nil {
+		return fmt.Errorf("%s: %v: %s", j.cfg.Client, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }

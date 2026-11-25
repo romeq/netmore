@@ -11,11 +11,12 @@ import (
 )
 
 // Command bans by running a program (no shell) with placeholders
-// substituted in each argument: {ip}, {family} (ipv4 or ipv6), {kind},
-// {reason}, {duration} (e.g. 24h0m0s) and {seconds}. It covers firewalls
-// NetMore has no dedicated backend for, e.g.
+// substituted in each argument: {ip}, {net} (the source's network, an IPv6
+// /64, or {ip} when it is the address alone), {family} (ipv4 or ipv6),
+// {kind}, {reason}, {duration} (e.g. 24h0m0s) and {seconds}. It covers
+// firewalls NetMore has no dedicated backend for, e.g.
 //
-//	[csf, -td, "{ip}", "{seconds}", "netmore {kind}"]
+//	[csf, -td, "{net}", "{seconds}", "netmore {kind}"]
 type Command struct {
 	argv    []string
 	timeout time.Duration
@@ -40,8 +41,13 @@ func (c *Command) Args(r Request) []string {
 	if r.IP.Unmap().Is6() {
 		family = "ipv6"
 	}
+	net := r.IP.Unmap().String()
+	if r.Net.IsValid() {
+		net = r.Net.String()
+	}
 	rep := strings.NewReplacer(
 		"{ip}", r.IP.Unmap().String(),
+		"{net}", net,
 		"{family}", family,
 		"{kind}", r.Kind,
 		"{reason}", strings.NewReplacer("\n", " ", "\r", " ").Replace(r.Reason),

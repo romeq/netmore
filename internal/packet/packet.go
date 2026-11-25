@@ -126,6 +126,9 @@ type Packet struct {
 	TCP      *TCP
 	ICMP     *ICMP
 	Payload  []byte
+	// Fragmented is set on a datagram that arrived in IP fragments and was
+	// reassembled.
+	Fragmented bool
 }
 
 func (p *Packet) ICMPKind() ICMPKind {

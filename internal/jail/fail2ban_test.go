@@ -95,3 +95,35 @@ func TestIgnoreIPHonoured(t *testing.T) {
 		t.Errorf("ignoreip read %d times, want once per %s", dumps, ignoreRefresh)
 	}
 }
+
+// A source's IPv6 network is banned after its address, unless ignoreip
+// overlaps it; log mode can only ban the address.
+func TestNetworkBans(t *testing.T) {
+	var calls []string
+	j, _ := New(Config{Mode: "client"})
+	j.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if args[0] == "-d" {
+			return []byte("['add', 'netmore', 'polling']\n['set', 'netmore', 'addignoreip', '2001:db8:1:3::7']\n"), nil
+		}
+		calls = append(calls, args[len(args)-1])
+		return []byte("1"), nil
+	}
+	j.RefreshIgnore(context.Background())
+	ip := netip.MustParseAddr("2001:db8:1:2::1")
+	if err := j.Ban(context.Background(), ban.Request{IP: ip, Net: netip.MustParsePrefix("2001:db8:1:2::/64")}); err != nil {
+		t.Fatal(err)
+	}
+	err := j.Ban(context.Background(), ban.Request{IP: netip.MustParseAddr("2001:db8:1:3::1"), Net: netip.MustParsePrefix("2001:db8:1:3::/64")})
+	if !errors.Is(err, ban.ErrAddressOnly) || !strings.Contains(err.Error(), "ignoreip 2001:db8:1:3::7/128") {
+		t.Errorf("err = %v", err)
+	}
+	if strings.Join(calls, " ") != "2001:db8:1:2::1 2001:db8:1:2::/64 2001:db8:1:3::1" {
+		t.Errorf("banip calls %v", calls)
+	}
+	l, _ := New(Config{Mode: "log", LogPath: filepath.Join(t.TempDir(), "bans.log")})
+	defer l.Close()
+	l.ignoreAt = time.Now()
+	if err := l.Ban(context.Background(), ban.Request{IP: ip, Net: netip.MustParsePrefix("2001:db8:1:2::/64")}); !errors.Is(err, ban.ErrAddressOnly) {
+		t.Errorf("log mode: %v", err)
+	}
+}

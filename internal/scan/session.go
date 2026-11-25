@@ -3,6 +3,7 @@ package scan
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -100,6 +101,9 @@ type record struct {
 	reason       string
 	window       uint16
 	needsConfirm bool
+	// os marks a record only OS-detection-shaped probes went to; see
+	// Tracker.osProbe.
+	os bool
 }
 
 func (r *record) respond(resp Response, reason string, window uint16) {
@@ -182,6 +186,11 @@ type target struct {
 	services map[portKey]Service
 	up       bool
 	rtts     []time.Duration
+	// The ports and probes of OS-detection-shaped probes, until they reach
+	// more ports than OS detection uses: then osScan is set.
+	osPorts map[portKey]struct{}
+	osNames map[string]int
+	osScan  bool
 }
 
 func (tg *target) rtt(d time.Duration) {
@@ -189,6 +198,10 @@ func (tg *target) rtt(d time.Duration) {
 		tg.rtts = append(tg.rtts, d)
 	}
 }
+
+// osOnly reports whether rec stays out of the report: only OS detection's
+// probes went to it.
+func (tg *target) osOnly(rec *record) bool { return rec.os && !tg.osScan }
 
 func (tg *target) service(k portKey, svc Service) {
 	if svc.score() > tg.services[k].score() {
@@ -213,14 +226,21 @@ type distinctKey struct {
 }
 
 type Session struct {
-	id          string
-	src         netip.Addr
+	id  string
+	src netip.Addr // the first address
+	// key stands for the session's source group in Tracker.sessions; net is
+	// the group, and addrs the addresses in it that sent probes.
+	key         netip.Addr
+	net         netip.Prefix
+	addrs       []netip.Addr
+	moreAddrs   bool
 	mac         string
 	first, last time.Time
 	targets     map[netip.Addr]*target
 	order       []portKey
 	probeTimes  []time.Time
 	probes      int
+	fragmented  int // probes that arrived as IP fragments
 	distinct    map[distinctKey]struct{}
 	sigs        map[string]int
 	os          map[string]*osProbe
@@ -247,6 +267,9 @@ func newSession(src netip.Addr, mac string, at time.Time) *Session {
 	return &Session{
 		id:        fmt.Sprintf("%s-%d", strings.NewReplacer(":", "_", ".", "_").Replace(src.String()), at.UnixMilli()),
 		src:       src,
+		key:       src,
+		net:       netip.PrefixFrom(src, src.BitLen()),
+		addrs:     []netip.Addr{src},
 		mac:       mac,
 		first:     at,
 		last:      at,
@@ -260,6 +283,24 @@ func newSession(src netip.Addr, mac string, at time.Time) *Session {
 		stackTTL:  map[uint8]int{},
 		discovery: map[string]*discovery{},
 	}
+}
+
+// maxSourceAddrs bounds the addresses of its group a session lists.
+const maxSourceAddrs = 16
+
+// saw notes that a, in s's group, sent a probe.
+func (s *Session) saw(a netip.Addr) {
+	if a == s.addrs[len(s.addrs)-1] || s.moreAddrs {
+		return
+	}
+	if slices.Contains(s.addrs, a) {
+		return
+	}
+	if len(s.addrs) == maxSourceAddrs {
+		s.moreAddrs = true
+		return
+	}
+	s.addrs = append(s.addrs, a)
 }
 
 func (s *Session) touch(t time.Time) {
@@ -314,6 +355,9 @@ func (s *Session) confirm(tg *target, rec *record) {
 
 func (s *Session) countProbe(p *packet.Packet, raw bool) {
 	s.probes++
+	if p.Fragmented {
+		s.fragmented++
+	}
 	if len(s.probeTimes) < maxTimes {
 		s.probeTimes = append(s.probeTimes, p.Time)
 	}

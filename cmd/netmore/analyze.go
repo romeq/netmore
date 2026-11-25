@@ -16,6 +16,7 @@ import (
 	"github.com/romeq/netmore/internal/capture"
 	"github.com/romeq/netmore/internal/config"
 	"github.com/romeq/netmore/internal/engine"
+	"github.com/romeq/netmore/internal/netgroup"
 	"github.com/romeq/netmore/internal/scan"
 	"github.com/romeq/netmore/internal/sshmon"
 )
@@ -35,26 +36,35 @@ func cmdAnalyze(args []string) error {
 	jsonOut := fs.Bool("json", false, "print reports as JSON lines")
 	summary := fs.Bool("summary", false, "print the event summary above each reconstruction")
 	threshold := fs.Int("bruteforce-threshold", 5, "SSH failures per source before reporting brute force")
+	v6prefix := fs.Int("ipv6-prefix", 64, "IPv6 sources in one prefix this long count as one source (128: each address)")
 	fs.Parse(args)
 	if len(pcaps) == 0 && len(authLogs) == 0 {
 		return errors.New("analyze needs -r <capture> and/or --auth-log <file>")
 	}
+	if *v6prefix < 32 || *v6prefix > 128 {
+		return errors.New("--ipv6-prefix must be between 32 and 128")
+	}
+	pfx, err := config.ParsePrefixes(locals)
+	if err != nil {
+		return fmt.Errorf("--local: %w", err)
+	}
+	group := netgroup.Grouper{Bits: *v6prefix, Local: prefixSet(pfx).Overlaps}
 	out := bufio.NewWriter(os.Stdout)
 	defer out.Flush()
 	for _, path := range pcaps {
-		if err := analyzePcap(out, path, locals, *minPorts, *jsonOut, *summary); err != nil {
+		if err := analyzePcap(out, path, pfx, group, *minPorts, *jsonOut, *summary); err != nil {
 			return err
 		}
 	}
 	for _, path := range authLogs {
-		if err := analyzeAuthLog(out, path, *threshold, *jsonOut); err != nil {
+		if err := analyzeAuthLog(out, path, group, *threshold, *jsonOut); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func analyzePcap(out io.Writer, path string, locals []string, minPorts int, jsonOut, summary bool) error {
+func analyzePcap(out io.Writer, path string, locals []netip.Prefix, group netgroup.Grouper, minPorts int, jsonOut, summary bool) error {
 	src, err := capture.OpenFile(path)
 	if err != nil {
 		return err
@@ -62,14 +72,10 @@ func analyzePcap(out io.Writer, path string, locals []string, minPorts int, json
 	defer src.Close()
 	var isLocal func(netip.Addr) bool
 	if len(locals) > 0 {
-		pfx, err := config.ParsePrefixes(locals)
-		if err != nil {
-			return fmt.Errorf("--local: %w", err)
-		}
-		isLocal = prefixSet(pfx).Contains
+		isLocal = prefixSet(locals).Contains
 	}
 	var reports []*scan.Report
-	tr := scan.NewTracker(scan.Config{MinPorts: minPorts}, isLocal, nil, func(r *scan.Report) {
+	tr := scan.NewTracker(scan.Config{MinPorts: minPorts, Group: group}, isLocal, nil, func(r *scan.Report) {
 		if r.Final {
 			reports = append(reports, r)
 		}
@@ -118,7 +124,7 @@ func analyzePcap(out io.Writer, path string, locals []string, minPorts int, json
 	return nil
 }
 
-func analyzeAuthLog(out io.Writer, path string, threshold int, jsonOut bool) error {
+func analyzeAuthLog(out io.Writer, path string, group netgroup.Grouper, threshold int, jsonOut bool) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -130,7 +136,7 @@ func analyzeAuthLog(out io.Writer, path string, threshold int, jsonOut bool) err
 		now = st.ModTime()
 	}
 	var findings []sshmon.Finding
-	tr := sshmon.NewTracker(sshmon.Config{Threshold: threshold, Window: 10 * time.Minute, FinalCounts: true}, func(f sshmon.Finding) {
+	tr := sshmon.NewTracker(sshmon.Config{Threshold: threshold, Window: 10 * time.Minute, FinalCounts: true, Group: group}, func(f sshmon.Finding) {
 		if f.Kind != sshmon.FindFailure {
 			findings = append(findings, f)
 		}

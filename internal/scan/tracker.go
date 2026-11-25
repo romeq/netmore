@@ -6,6 +6,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/romeq/netmore/internal/netgroup"
 	"github.com/romeq/netmore/internal/packet"
 )
 
@@ -37,6 +38,9 @@ type Config struct {
 	AlertDelay time.Duration
 	// LocalOS is shown as what an OS-detection scan would have learned.
 	LocalOS string
+	// Group decides which sources share a session (an IPv6 /64); the zero
+	// value gives each address its own.
+	Group netgroup.Grouper
 }
 
 func DefaultConfig() Config {
@@ -267,23 +271,26 @@ func (t *Tracker) session(p *packet.Packet) *Session {
 	if t.skip != nil && t.skip(p.Src) {
 		return nil
 	}
-	if s := t.sessions[p.Src]; s != nil {
+	key := t.cfg.Group.Key(p.Src)
+	if s := t.sessions[key]; s != nil {
 		if s.mac == "" {
 			s.mac = p.SrcMAC
 		}
+		s.saw(p.Src)
 		return s
 	}
 	if len(t.sessions) >= t.cfg.MaxSessions {
 		if !t.now.Before(t.fullEvict.Add(time.Second)) {
 			t.fullEvict = t.now
-			t.evict(nil)
+			t.makeRoom()
 		}
 		if len(t.sessions) >= t.cfg.MaxSessions {
 			return nil
 		}
 	}
 	s := newSession(p.Src, p.SrcMAC, p.Time)
-	t.sessions[p.Src] = s
+	s.key, s.net = key, t.cfg.Group.Of(p.Src)
+	t.sessions[key] = s
 	return s
 }
 
@@ -302,10 +309,45 @@ func (t *Tracker) evict(keep *Session) {
 	}
 }
 
+// maxEarlyReports bounds the scans one makeRoom reports, since each report
+// is built while packets wait.
+const maxEarlyReports = 1000
+
+// makeRoom frees a tenth of the full session table. Sessions that never
+// qualified go first, without a report. When they are too few, the least
+// recently active scans are reported early: otherwise sources that each
+// look like a scan, which can be spoofed, would keep every later scanner
+// out.
+func (t *Tracker) makeRoom() {
+	want := len(t.sessions)/10 + 1
+	var idle, scans []*Session
+	for _, s := range t.sessions {
+		if s.alerted {
+			scans = append(scans, s)
+		} else {
+			idle = append(idle, s)
+		}
+	}
+	byLast := func(l []*Session) {
+		sort.Slice(l, func(i, j int) bool { return l[i].last.Before(l[j].last) })
+	}
+	byLast(idle)
+	n := min(want, len(idle))
+	for _, s := range idle[:n] {
+		t.drop(s)
+	}
+	if n = min(want-n, len(scans), maxEarlyReports); n > 0 {
+		byLast(scans)
+		for _, s := range scans[:n] {
+			t.finalize(s)
+		}
+	}
+}
+
 // drop ends s without a report and returns its records to the budget.
 func (t *Tracker) drop(s *Session) {
 	s.done = true
-	delete(t.sessions, s.src)
+	delete(t.sessions, s.key)
 	t.records -= s.records
 	s.records = 0
 }
@@ -417,6 +459,9 @@ func classifyTCP(p *packet.Packet) (tech Technique, confirmed bool, sig string, 
 	if isNmapBareProbe(tc) {
 		bare = sigNmapBare
 	}
+	// Data with an ACK is also what a connection the capture joined late
+	// sends: unless nmap built it, only the host's answer confirms a probe.
+	data := len(p.Payload) > 0 && fl&packet.ACK != 0
 	switch {
 	case fl&(packet.SYN|packet.ACK|packet.FIN|packet.RST) == packet.SYN:
 		switch {
@@ -441,7 +486,7 @@ func classifyTCP(p *packet.Packet) (tech Technique, confirmed bool, sig string, 
 	case fl == packet.ACK:
 		return TechACK, bare != "", bare, true
 	}
-	return TechCustom, true, "", true
+	return TechCustom, !data || bare != "", "", true
 }
 
 func (t *Tracker) handleTCP(p *packet.Packet) {
@@ -460,20 +505,19 @@ func (t *Tracker) handleTCP(p *packet.Packet) {
 
 func (t *Tracker) tcpNew(p *packet.Packet, k flowKey) {
 	fl := p.TCP.Flags
-	if fl&packet.RST != 0 || fl&(packet.SYN|packet.ACK) == packet.SYN|packet.ACK {
+	if fl&packet.RST != 0 {
 		return
 	}
-	passive := &flow{key: k, kind: flowPassive, start: p.Time, last: p.Time}
+	// A SYN-ACK without a SYN answers one the capture missed, or one forged
+	// with this host's address (backscatter); only a scanner's counts.
+	if fl&(packet.SYN|packet.ACK) == packet.SYN|packet.ACK && !isRawSYNACK(p.TCP) {
+		return
+	}
 	if t.outbound(p) {
-		t.put(t.tcp, passive)
+		t.put(t.tcp, &flow{key: k, kind: flowPassive, start: p.Time, last: p.Time})
 		return
 	}
 	if !t.isTarget(p.Dst) {
-		return
-	}
-	if fl&packet.ACK != 0 && len(p.Payload) > 0 {
-		// Mid-stream data of a connection that predates the capture.
-		t.put(t.tcp, passive)
 		return
 	}
 	s := t.session(p)
@@ -487,22 +531,22 @@ func (t *Tracker) tcpNew(p *packet.Packet, k flowKey) {
 		return
 	}
 	f := &flow{key: k, sess: s, tg: tg, start: p.Time, last: p.Time, seq: p.TCP.Seq, flags: fl}
+	tech, confirmed, sig, raw := classifyTCP(p)
+	pk := portKey{packet.ProtoTCP, p.DstPort}
 
-	if name := osProbeTCP(p); name != "" {
-		s.osSent(name)
+	if name := osProbeTCP(p); name != "" && !tg.osScan {
 		s.countProbe(p, true)
-		f.kind = flowOS
-		f.osName = name
+		if rec := t.osProbe(f, name, recKey{pk, tech}, confirmed); rec != nil && tech == TechCustom {
+			rec.flags = fl
+		}
 		t.put(t.tcp, f)
 		t.maybeAlert(s)
 		return
 	}
 
-	tech, confirmed, sig, raw := classifyTCP(p)
 	if sig != "" {
 		s.sigs[sig]++
 	}
-	pk := portKey{packet.ProtoTCP, p.DstPort}
 	if tech == TechConnect && tg.ports[pk] > 0 {
 		// A new OS-stack connection to a port that was already probed is
 		// service interrogation (-sV, NSE, or a manual banner grab).
@@ -518,6 +562,7 @@ func (t *Tracker) tcpNew(p *packet.Packet, k flowKey) {
 		t.maybeAlert(s)
 		return
 	}
+	rec.os = false
 	rec.probes++
 	rec.last = p.Time
 	if tech == TechCustom {
@@ -539,6 +584,12 @@ func (t *Tracker) tcpInitiator(f *flow, p *packet.Packet) {
 	f.last = p.Time
 	fl := p.TCP.Flags
 	if f.kind == flowPassive {
+		if fl&(packet.ACK|packet.RST) == 0 {
+			// Every segment of a connection after its SYN carries an ACK,
+			// so this is a new probe on the same ports.
+			t.restart(f, p)
+			return
+		}
 		if fl&(packet.RST|packet.FIN) != 0 && !f.closed {
 			f.closed, f.closedAt = true, p.Time
 		}
@@ -546,9 +597,9 @@ func (t *Tracker) tcpInitiator(f *flow, p *packet.Packet) {
 	}
 	s := f.sess
 	synOnly := fl&(packet.SYN|packet.ACK|packet.RST|packet.FIN) == packet.SYN
-	if s.done || (synOnly && (f.closed || p.TCP.Seq != f.seq || f.clientAck)) {
-		delete(t.tcp, f.key)
-		t.tcpNew(p, f.key)
+	sameSYN := f.flags&(packet.SYN|packet.ACK|packet.RST|packet.FIN) == packet.SYN && p.TCP.Seq == f.seq
+	if s.done || (synOnly && (f.closed || !sameSYN || f.clientAck)) {
+		t.restart(f, p)
 		return
 	}
 	s.touch(p.Time)
@@ -560,23 +611,33 @@ func (t *Tracker) tcpInitiator(f *flow, p *packet.Packet) {
 			f.rec.last = p.Time
 			s.countProbe(p, !p.TCP.StackOptions())
 		case flowOS:
-			s.osSent(f.osName)
+			t.osSent(f)
+			if f.rec != nil {
+				f.rec.probes++
+				f.probes++
+				f.rec.last = p.Time
+			}
 		}
 		return
 	}
 	if f.stray && !f.gotSynAck {
-		switch {
-		case len(p.Payload) > 0:
-			t.unprobe(f)
-		case fl == f.flags:
-			f.rec.probes++
-			f.probes++
-			f.rec.last = p.Time
-			s.countProbe(p, true)
-		default:
-			delete(t.tcp, f.key)
-			t.tcpNew(p, f.key)
+		tech, confirmed, sig, raw := classifyTCP(p)
+		if tech != f.rec.tech || tech == TechCustom && fl != f.flags {
+			t.restart(f, p)
+			return
 		}
+		// The probe again, or more of a connection the capture joined late:
+		// the host's answer tells them apart.
+		f.rec.probes++
+		f.probes++
+		f.rec.last = p.Time
+		if sig != "" {
+			s.sigs[sig]++
+		}
+		if confirmed {
+			s.confirm(f.tg, f.rec)
+		}
+		s.countProbe(p, raw)
 		return
 	}
 	if fl&packet.RST != 0 {
@@ -607,6 +668,16 @@ func (t *Tracker) tcpInitiator(f *flow, p *packet.Packet) {
 	}
 }
 
+// restart replaces f with a flow for p, a new probe on the same ports. A
+// record nothing confirmed goes with f: only f's packets stood for it.
+func (t *Tracker) restart(f *flow, p *packet.Packet) {
+	if f.kind == flowProbe && !f.sess.done && f.rec.needsConfirm {
+		t.unprobe(f)
+	}
+	delete(t.tcp, f.key)
+	t.tcpNew(p, f.key)
+}
+
 func (t *Tracker) clientClosed(f *flow, p *packet.Packet) {
 	if f.closed {
 		return
@@ -632,7 +703,19 @@ func (t *Tracker) tcpResponder(f *flow, p *packet.Packet) {
 	}
 	f.tg.up = true
 	if f.kind == flowOS {
-		s.osAnswered(f.osName)
+		switch {
+		case fl&packet.SYN != 0 && fl&packet.ACK != 0:
+			t.osResponse(f, RespSynAck, "syn-ack", p.TCP.Window)
+		case fl&packet.RST != 0:
+			if f.rec == nil || f.rec.resp != RespSynAck {
+				t.osResponse(f, RespRST, "reset", p.TCP.Window)
+			}
+		case f.flags&packet.SYN == 0:
+			// The host treated the probe as part of a live connection.
+			t.unprobe(f)
+		default:
+			t.osResponse(f, RespNone, "", 0)
+		}
 		return
 	}
 	switch {
@@ -668,7 +751,89 @@ func (t *Tracker) tcpResponder(f *flow, p *packet.Packet) {
 	}
 }
 
+// maxOSPorts is how many ports of a target OS-detection-shaped probes may go
+// to before they count as a port scan. nmap uses one open and one closed
+// TCP port and one closed UDP port per target; a second run may pick
+// another closed port.
+const maxOSPorts = 4
+
+// osProbe counts f's probe, shaped like nmap's OS probe name, toward OS
+// detection and toward a port record of its own that the report leaves
+// out. A source that sends such probes to more than maxOSPorts ports of the
+// target is scanning those ports instead: the target's records then count
+// from the first such probe, and their probes no longer count as OS
+// detection. It returns the record, or nil when the probe has none.
+func (t *Tracker) osProbe(f *flow, name string, k recKey, confirmed bool) *record {
+	s, tg := f.sess, f.tg
+	f.kind, f.osName = flowOS, name
+	t.osSent(f)
+	if rec := tg.recs[k]; rec != nil && !rec.os {
+		// A port probe's record: what nmap reports for the port comes from
+		// its port scan, not from its OS probes.
+		return nil
+	}
+	rec := t.record(s, tg, k, f.start)
+	if rec == nil {
+		return nil
+	}
+	rec.os = true
+	rec.probes++
+	rec.last = f.start
+	if confirmed {
+		s.confirm(tg, rec)
+	}
+	f.rec, f.probes = rec, 1
+	if tg.osPorts == nil {
+		tg.osPorts = map[portKey]struct{}{}
+	}
+	tg.osPorts[k.portKey] = struct{}{}
+	if len(tg.osPorts) > maxOSPorts {
+		tg.osScan, tg.osPorts = true, nil
+		for name, n := range tg.osNames {
+			if o := s.os[name]; o != nil {
+				if o.sent -= n; o.sent <= 0 {
+					delete(s.os, name)
+				}
+			}
+		}
+		tg.osNames = nil
+	}
+	return rec
+}
+
+func (t *Tracker) osSent(f *flow) {
+	if f.tg.osScan {
+		return
+	}
+	f.sess.osSent(f.osName)
+	if f.tg.osNames == nil {
+		f.tg.osNames = map[string]int{}
+	}
+	f.tg.osNames[f.osName]++
+}
+
+// osResponse records the host's answer to an OS-detection-shaped probe.
+func (t *Tracker) osResponse(f *flow, resp Response, reason string, window uint16) {
+	if !f.tg.osScan {
+		f.sess.osAnswered(f.osName)
+	}
+	if f.rec != nil && resp != RespNone {
+		f.rec.respond(resp, reason, window)
+		f.sess.confirm(f.tg, f.rec)
+	}
+}
+
 func (t *Tracker) unprobe(f *flow) {
+	if f.kind == flowOS && !f.tg.osScan {
+		if o := f.sess.os[f.osName]; o != nil {
+			if o.sent--; o.sent <= 0 {
+				delete(f.sess.os, f.osName)
+			}
+		}
+		if f.tg.osNames[f.osName]--; f.tg.osNames[f.osName] <= 0 {
+			delete(f.tg.osNames, f.osName)
+		}
+	}
 	if rec := f.rec; rec != nil {
 		rec.probes -= f.probes
 		rec.flows--
@@ -727,7 +892,7 @@ func (t *Tracker) handleUDP(p *packet.Packet) {
 		f.tg.up = true
 		switch f.kind {
 		case flowOS:
-			f.sess.osAnswered(f.osName)
+			t.osResponse(f, RespUDP, "udp-response", 0)
 		case flowProbe:
 			f.rec.respond(RespUDP, "udp-response", 0)
 			port := f.key.b.Port()
@@ -762,20 +927,21 @@ func (t *Tracker) handleUDP(p *packet.Packet) {
 		return
 	}
 	f := &flow{key: k, sess: s, tg: tg, start: p.Time, last: p.Time}
-	if name := osProbeUDP(p); name != "" {
-		s.osSent(name)
+	rk := recKey{portKey{packet.ProtoUDP, p.DstPort}, TechUDP}
+	if name := osProbeUDP(p); name != "" && !tg.osScan {
 		s.countProbe(p, true)
-		f.kind, f.osName = flowOS, name
+		t.osProbe(f, name, rk, true)
 		t.put(t.udp, f)
 		t.maybeAlert(s)
 		return
 	}
-	rec := t.record(s, tg, recKey{portKey{packet.ProtoUDP, p.DstPort}, TechUDP}, p.Time)
+	rec := t.record(s, tg, rk, p.Time)
 	if rec == nil {
 		s.countProbe(p, true)
 		t.maybeAlert(s)
 		return
 	}
+	rec.os = false
 	rec.probes++
 	rec.last = p.Time
 	s.confirm(tg, rec)
@@ -877,21 +1043,21 @@ func (t *Tracker) handleICMP(p *packet.Packet) {
 		if p.Src == in.Dst {
 			f.tg.up = true
 		}
+		resp := RespUnreach
+		switch k {
+		case packet.PortUnreach:
+			resp = RespPortUnreach
+		case packet.ProtoUnreach:
+			resp = RespProtoUnreach
+		}
+		reason := p.UnreachReason()
+		if p.Src != in.Dst {
+			reason += " from " + p.Src.String()
+		}
 		switch f.kind {
 		case flowOS:
-			f.sess.osAnswered(f.osName)
+			t.osResponse(f, resp, reason, 0)
 		case flowProbe:
-			resp := RespUnreach
-			switch k {
-			case packet.PortUnreach:
-				resp = RespPortUnreach
-			case packet.ProtoUnreach:
-				resp = RespProtoUnreach
-			}
-			reason := p.UnreachReason()
-			if p.Src != in.Dst {
-				reason += " from " + p.Src.String()
-			}
 			f.rec.respond(resp, reason, 0)
 			f.sess.confirm(f.tg, f.rec)
 		}

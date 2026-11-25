@@ -26,6 +26,7 @@ import (
 	"github.com/romeq/netmore/internal/followup"
 	"github.com/romeq/netmore/internal/hostnet"
 	"github.com/romeq/netmore/internal/jail"
+	"github.com/romeq/netmore/internal/netgroup"
 	"github.com/romeq/netmore/internal/notify"
 	"github.com/romeq/netmore/internal/origin"
 	"github.com/romeq/netmore/internal/packet"
@@ -75,6 +76,21 @@ func (p prefixSet) Contains(a netip.Addr) bool {
 	return false
 }
 
+// Overlapping returns an entry that overlaps n.
+func (p prefixSet) Overlapping(n netip.Prefix) (netip.Prefix, bool) {
+	for _, x := range p {
+		if x.Overlaps(n) {
+			return x, true
+		}
+	}
+	return netip.Prefix{}, false
+}
+
+func (p prefixSet) Overlaps(n netip.Prefix) bool {
+	_, ok := p.Overlapping(n)
+	return ok
+}
+
 // localSet tracks this host's addresses, refreshed periodically so DHCP or
 // interface changes are picked up.
 type localSet struct {
@@ -94,6 +110,18 @@ func (l *localSet) refresh() {
 		}
 	}
 	l.addrs.Store(&m)
+}
+
+// Overlaps reports whether n holds an address of this host.
+func (l *localSet) Overlaps(n netip.Prefix) bool {
+	if m := l.addrs.Load(); m != nil {
+		for a := range *m {
+			if n.Contains(a) {
+				return true
+			}
+		}
+	}
+	return l.static.Overlaps(n)
 }
 
 func (l *localSet) Contains(a netip.Addr) bool {
@@ -129,6 +157,31 @@ func (s *infraSet) Reason(a netip.Addr) string {
 		return (*m)[a.Unmap()]
 	}
 	return ""
+}
+
+// NetReason says which address the host depends on n holds, or returns "".
+func (s *infraSet) NetReason(n netip.Prefix) string {
+	if m := s.addrs.Load(); m != nil {
+		for a, why := range *m {
+			if n.Contains(a) {
+				return why + " " + a.String() + " is in it"
+			}
+		}
+	}
+	return ""
+}
+
+// netExempt says why a source's network must not be banned whole.
+func netExempt(allow prefixSet, locals *localSet, infra *infraSet) func(netip.Prefix) string {
+	return func(n netip.Prefix) string {
+		if p, ok := allow.Overlapping(n); ok {
+			return "allowlist entry " + p.String() + " overlaps it"
+		}
+		if locals.Overlaps(n) {
+			return "an address of this host is in it"
+		}
+		return infra.NetReason(n)
+	}
 }
 
 func localOS() string {
@@ -211,6 +264,7 @@ func cmdRun(args []string) error {
 	trusted := prefixSet(allow).Contains
 	locals := &localSet{static: static}
 	locals.refresh()
+	group := netgroup.Grouper{Bits: cfg.IPv6Prefix, Local: locals.Overlaps}
 	infra := &infraSet{}
 	infra.refresh()
 	go func() {
@@ -299,6 +353,8 @@ func cmdRun(args []string) error {
 		BanOn:            banOn,
 		RequireHandshake: cfg.Ban.RequireHandshake,
 		Exempt:           infra.Reason,
+		Group:            group,
+		NetExempt:        netExempt(allow, locals, infra),
 		Trusted:          trusted,
 		IsLocal:          locals.Contains,
 		NotifyLogins:     cfg.SSH.NotifyLogins,
@@ -363,6 +419,7 @@ func cmdRun(args []string) error {
 		status = "capturing on " + strings.Join(ifaces, ", ")
 		sc := scanConfig(cfg)
 		sc.LocalOS = localOS()
+		sc.Group = group
 		tr = scan.NewTracker(sc, locals.Contains, trusted, eng.Scan)
 		tr.OnFollowup(eng.Followup)
 		for _, a := range restored {
@@ -411,7 +468,7 @@ func cmdRun(args []string) error {
 	}
 
 	if cfg.SSH.Enabled {
-		if err := startSSH(ctx, cfg, log, eng, &workers); err != nil {
+		if err := startSSH(ctx, cfg, group, log, eng, &workers); err != nil {
 			return err
 		}
 	}
@@ -444,7 +501,7 @@ func cmdRun(args []string) error {
 	return nil
 }
 
-func startSSH(ctx context.Context, cfg *config.Config, log *slog.Logger, eng *engine.Engine, wg *sync.WaitGroup) error {
+func startSSH(ctx context.Context, cfg *config.Config, group netgroup.Grouper, log *slog.Logger, eng *engine.Engine, wg *sync.WaitGroup) error {
 	entries := make(chan sshmon.Entry, 1024)
 	var files []string
 	useJournal := cfg.SSH.Source == "journald"
@@ -487,7 +544,7 @@ func startSSH(ctx context.Context, cfg *config.Config, log *slog.Logger, eng *en
 		log.Warn("ssh monitoring enabled but no auth log or journalctl found")
 		return nil
 	}
-	st := sshmon.NewTracker(sshmon.Config{Threshold: cfg.SSH.BruteforceThreshold, Window: cfg.SSH.BruteforceWindow}, eng.SSH)
+	st := sshmon.NewTracker(sshmon.Config{Threshold: cfg.SSH.BruteforceThreshold, Window: cfg.SSH.BruteforceWindow, Group: group}, eng.SSH)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()

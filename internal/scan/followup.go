@@ -95,7 +95,7 @@ func (t *Tracker) watched(a netip.Addr) bool {
 // scanning reports whether a has a running scan session; its packets belong
 // to that scan, not to follow-ups.
 func (t *Tracker) scanning(a netip.Addr) bool {
-	s := t.sessions[a]
+	s := t.sessions[t.cfg.Group.Key(a)]
 	return s != nil && s.alerted && !s.done
 }
 
