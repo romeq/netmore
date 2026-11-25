@@ -93,8 +93,8 @@ sources are remembered.
 | TCP SYN `-sS` | raw SYN; nmap shape = window 1024–4096 + single MSS 1460 option; scanner kernel RSTs our SYN-ACK | open / closed / filtered |
 | TCP connect `-sT` | OS-stack SYN (SACK/timestamps/wscale), full handshake, immediate close | open / closed (conn-refused) / filtered |
 | FIN / NULL / Xmas / Maimon `-sF -sN -sX -sM` | flag combinations no real stack sends | closed / open\|filtered / filtered |
-| ACK / Window `-sA -sW` | stray ACKs with nmap window and no options, or answered by RST | unfiltered / filtered |
-| Custom flags `--scanflags` | any other flag combination | by SYN/FIN semantics |
+| ACK / Window `-sA -sW` | stray ACKs, with or without data, with nmap window and no options, or answered by RST | unfiltered / filtered |
+| Custom flags `--scanflags` | any other flag combination, including SYN-ACKs a scanner built (nmap's shape or no options; a stack's SYN-ACK, such as backscatter, is ignored) | by SYN/FIN semantics |
 | UDP `-sU` | datagrams to unopened flows, empty or protocol payloads | open / closed / open\|filtered / filtered |
 | IP protocol `-sO` | non-TCP/UDP/ICMP protocols to the host | open / closed / open\|filtered |
 | Host discovery `-sn -PE -PP -PM -PS443 -PA80` | ICMP echo (empty payload) / timestamp / netmask, SYN 443 + ACK 80 next to them | host up / down |

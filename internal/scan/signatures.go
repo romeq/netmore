@@ -23,6 +23,13 @@ func isNmapSYN(t *packet.TCP) bool {
 	return ok && mss == 1460
 }
 
+// isRawSYNACK matches a SYN-ACK a scanner built (nmap's SYN shape, or no
+// options at all) rather than a TCP stack answering a SYN, which always
+// sends its MSS.
+func isRawSYNACK(t *packet.TCP) bool {
+	return len(t.Options) == 0 || isNmapSYN(t)
+}
+
 func isNmapBareProbe(t *packet.TCP) bool {
 	return nmapWindow(t.Window) && len(t.Options) == 0
 }
@@ -30,8 +37,11 @@ func isNmapBareProbe(t *packet.TCP) bool {
 const zmapIPID = 54321
 
 // osProbeTCP identifies the TCP probes of nmap's second-generation OS
-// detection (-O): the six SEQ probes, ECN, and T2-T7.
+// detection (-O): the six SEQ probes, ECN, and T2-T7. None carries data.
 func osProbeTCP(p *packet.Packet) string {
+	if len(p.Payload) > 0 {
+		return ""
+	}
 	t := p.TCP
 	fl := t.Flags
 	mss, hasMSS := t.MSS()

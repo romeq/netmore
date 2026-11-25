@@ -417,6 +417,9 @@ func classifyTCP(p *packet.Packet) (tech Technique, confirmed bool, sig string, 
 	if isNmapBareProbe(tc) {
 		bare = sigNmapBare
 	}
+	// Data with an ACK is also what a connection the capture joined late
+	// sends: unless nmap built it, only the host's answer confirms a probe.
+	data := len(p.Payload) > 0 && fl&packet.ACK != 0
 	switch {
 	case fl&(packet.SYN|packet.ACK|packet.FIN|packet.RST) == packet.SYN:
 		switch {
@@ -441,7 +444,7 @@ func classifyTCP(p *packet.Packet) (tech Technique, confirmed bool, sig string, 
 	case fl == packet.ACK:
 		return TechACK, bare != "", bare, true
 	}
-	return TechCustom, true, "", true
+	return TechCustom, !data || bare != "", "", true
 }
 
 func (t *Tracker) handleTCP(p *packet.Packet) {
@@ -460,20 +463,19 @@ func (t *Tracker) handleTCP(p *packet.Packet) {
 
 func (t *Tracker) tcpNew(p *packet.Packet, k flowKey) {
 	fl := p.TCP.Flags
-	if fl&packet.RST != 0 || fl&(packet.SYN|packet.ACK) == packet.SYN|packet.ACK {
+	if fl&packet.RST != 0 {
 		return
 	}
-	passive := &flow{key: k, kind: flowPassive, start: p.Time, last: p.Time}
+	// A SYN-ACK without a SYN answers one the capture missed, or one forged
+	// with this host's address (backscatter); only a scanner's counts.
+	if fl&(packet.SYN|packet.ACK) == packet.SYN|packet.ACK && !isRawSYNACK(p.TCP) {
+		return
+	}
 	if t.outbound(p) {
-		t.put(t.tcp, passive)
+		t.put(t.tcp, &flow{key: k, kind: flowPassive, start: p.Time, last: p.Time})
 		return
 	}
 	if !t.isTarget(p.Dst) {
-		return
-	}
-	if fl&packet.ACK != 0 && len(p.Payload) > 0 {
-		// Mid-stream data of a connection that predates the capture.
-		t.put(t.tcp, passive)
 		return
 	}
 	s := t.session(p)
@@ -540,6 +542,12 @@ func (t *Tracker) tcpInitiator(f *flow, p *packet.Packet) {
 	f.last = p.Time
 	fl := p.TCP.Flags
 	if f.kind == flowPassive {
+		if fl&(packet.ACK|packet.RST) == 0 {
+			// Every segment of a connection after its SYN carries an ACK,
+			// so this is a new probe on the same ports.
+			t.restart(f, p)
+			return
+		}
 		if fl&(packet.RST|packet.FIN) != 0 && !f.closed {
 			f.closed, f.closedAt = true, p.Time
 		}
@@ -547,9 +555,9 @@ func (t *Tracker) tcpInitiator(f *flow, p *packet.Packet) {
 	}
 	s := f.sess
 	synOnly := fl&(packet.SYN|packet.ACK|packet.RST|packet.FIN) == packet.SYN
-	if s.done || (synOnly && (f.closed || p.TCP.Seq != f.seq || f.clientAck)) {
-		delete(t.tcp, f.key)
-		t.tcpNew(p, f.key)
+	sameSYN := f.flags&(packet.SYN|packet.ACK|packet.RST|packet.FIN) == packet.SYN && p.TCP.Seq == f.seq
+	if s.done || (synOnly && (f.closed || !sameSYN || f.clientAck)) {
+		t.restart(f, p)
 		return
 	}
 	s.touch(p.Time)
@@ -571,18 +579,23 @@ func (t *Tracker) tcpInitiator(f *flow, p *packet.Packet) {
 		return
 	}
 	if f.stray && !f.gotSynAck {
-		switch {
-		case len(p.Payload) > 0:
-			t.unprobe(f)
-		case fl == f.flags:
-			f.rec.probes++
-			f.probes++
-			f.rec.last = p.Time
-			s.countProbe(p, true)
-		default:
-			delete(t.tcp, f.key)
-			t.tcpNew(p, f.key)
+		tech, confirmed, sig, raw := classifyTCP(p)
+		if tech != f.rec.tech || tech == TechCustom && fl != f.flags {
+			t.restart(f, p)
+			return
 		}
+		// The probe again, or more of a connection the capture joined late:
+		// the host's answer tells them apart.
+		f.rec.probes++
+		f.probes++
+		f.rec.last = p.Time
+		if sig != "" {
+			s.sigs[sig]++
+		}
+		if confirmed {
+			s.confirm(f.tg, f.rec)
+		}
+		s.countProbe(p, raw)
 		return
 	}
 	if fl&packet.RST != 0 {
@@ -611,6 +624,16 @@ func (t *Tracker) tcpInitiator(f *flow, p *packet.Packet) {
 	if fl&packet.FIN != 0 {
 		t.clientClosed(f, p)
 	}
+}
+
+// restart replaces f with a flow for p, a new probe on the same ports. A
+// record nothing confirmed goes with f: only f's packets stood for it.
+func (t *Tracker) restart(f *flow, p *packet.Packet) {
+	if f.kind == flowProbe && !f.sess.done && f.rec.needsConfirm {
+		t.unprobe(f)
+	}
+	delete(t.tcp, f.key)
+	t.tcpNew(p, f.key)
 }
 
 func (t *Tracker) clientClosed(f *flow, p *packet.Packet) {

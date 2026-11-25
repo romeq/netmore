@@ -2,6 +2,7 @@ package scan
 
 import (
 	"encoding/binary"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -77,6 +78,82 @@ func TestOSDetectionAddsNoPorts(t *testing.T) {
 	}
 	if r.PortsProbed != 12 || len(r.Techniques) != 1 || portOf(r, 1, "tcp") != nil || portOf(r, 40125, "udp") != nil {
 		t.Errorf("%d ports probed, techniques %+v", r.PortsProbed, r.Techniques)
+	}
+}
+
+// joined late, which hid a SYN probe sent from the same port afterwards.
+func TestDataBeforeSYNDoesNotHideProbe(t *testing.T) {
+	for _, answered := range []bool{true, false} {
+		s := newSim(t, true)
+		seqs := map[uint16]uint32{}
+		for port := uint16(1); port <= 20; port++ {
+			s.tcp(attacker, 41000, host, port, packet.ACK|packet.PSH, 64240, 50, nil, "x")
+			seqs[port] = s.seq
+			if answered {
+				s.tcp(host, port, attacker, 41000, packet.RST, 0, 64, nil, "")
+			}
+		}
+		s.step(time.Second)
+		for port := uint16(1); port <= 20; port++ {
+			s.seq = seqs[port] - 1 // the SYN reuses the ACK's sequence number
+			s.tcp(attacker, 41000, host, port, packet.SYN, 1024, 50, nmapSynOpts, "")
+			s.tcp(host, port, attacker, 41000, packet.RST|packet.ACK, 0, 64, nil, "")
+		}
+		r := s.final()
+		if len(r.Techniques) == 0 || r.Techniques[0].Flag != "-sS" || r.Techniques[0].Ports != 20 {
+			t.Errorf("answered=%v: techniques %+v", answered, r.Techniques)
+		}
+	}
+}
+
+// nmap -sA --data-length and --scanflags SYNACK.
+func TestACKDataAndSYNACKScans(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		flags uint8
+		opts  []packet.Option
+		flag  string
+		state string
+	}{
+		{"ACK with data", packet.ACK, nil, "-sA", "unfiltered"},
+		{"SYN|ACK", packet.SYN | packet.ACK, nmapSynOpts, "--scanflags", "closed"},
+	} {
+		s := newSim(t, true)
+		for port := uint16(1); port <= 20; port++ {
+			payload := ""
+			if tc.flags == packet.ACK {
+				payload = "0123456789"
+			}
+			s.tcp(attacker, 41000, host, port, tc.flags, 1024, 50, tc.opts, payload)
+			s.tcp(host, port, attacker, 41000, packet.RST, 0, 64, nil, "")
+		}
+		r := s.final()
+		if len(r.Techniques) != 1 || r.Techniques[0].Flag != tc.flag || r.Count(tc.state) != 20 {
+			t.Errorf("%s: techniques %+v, states %v", tc.name, r.Techniques, r.Targets[0].States)
+		}
+	}
+}
+
+// forged with this host's address (backscatter). Neither is a scan.
+func TestJoinedConnectionsAndBackscatterAreQuiet(t *testing.T) {
+	s := newSim(t, true)
+	client := netip.MustParseAddr("203.0.113.9")
+	for i := range 15 {
+		port, sp := uint16(8000+i), uint16(52000+i)
+		s.tcp(client, sp, host, port, packet.PSH|packet.ACK, 502, 52, linuxSynOpts[2:3], "GET /metrics HTTP/1.1\r\n")
+		s.tcp(host, port, client, sp, packet.ACK, 510, 64, linuxSynOpts[2:3], "")
+		s.tcp(client, sp, host, port, packet.ACK, 502, 52, linuxSynOpts[2:3], "more")
+		s.tcp(host, port, client, sp, packet.PSH|packet.ACK, 510, 64, linuxSynOpts[2:3], "HTTP/1.1 200 OK\r\n")
+	}
+	victim := netip.MustParseAddr("192.0.2.80")
+	for i := range 30 {
+		s.step(time.Second)
+		s.tcp(victim, 443, host, uint16(1024+i*977), packet.SYN|packet.ACK, 64240, 55, []packet.Option{{Kind: packet.OptMSS, Data: []byte{0x05, 0xb4}}}, "")
+		s.tcp(host, uint16(1024+i*977), victim, 443, packet.RST, 0, 64, nil, "")
+	}
+	s.tr.Flush()
+	if len(s.reports) != 0 {
+		t.Fatalf("%d reports: %s", len(s.reports), s.reports[0].Output)
 	}
 }
 
