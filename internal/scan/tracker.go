@@ -276,7 +276,7 @@ func (t *Tracker) session(p *packet.Packet) *Session {
 	if len(t.sessions) >= t.cfg.MaxSessions {
 		if !t.now.Before(t.fullEvict.Add(time.Second)) {
 			t.fullEvict = t.now
-			t.evict(nil)
+			t.makeRoom()
 		}
 		if len(t.sessions) >= t.cfg.MaxSessions {
 			return nil
@@ -299,6 +299,41 @@ func (t *Tracker) evict(keep *Session) {
 	sort.Slice(idle, func(i, j int) bool { return idle[i].last.Before(idle[j].last) })
 	for _, s := range idle[:len(idle)/10+min(1, len(idle))] {
 		t.drop(s)
+	}
+}
+
+// maxEarlyReports bounds the scans one makeRoom reports, since each report
+// is built while packets wait.
+const maxEarlyReports = 1000
+
+// makeRoom frees a tenth of the full session table. Sessions that never
+// qualified go first, without a report. When they are too few, the least
+// recently active scans are reported early: otherwise sources that each
+// look like a scan, which can be spoofed, would keep every later scanner
+// out.
+func (t *Tracker) makeRoom() {
+	want := len(t.sessions)/10 + 1
+	var idle, scans []*Session
+	for _, s := range t.sessions {
+		if s.alerted {
+			scans = append(scans, s)
+		} else {
+			idle = append(idle, s)
+		}
+	}
+	byLast := func(l []*Session) {
+		sort.Slice(l, func(i, j int) bool { return l[i].last.Before(l[j].last) })
+	}
+	byLast(idle)
+	n := min(want, len(idle))
+	for _, s := range idle[:n] {
+		t.drop(s)
+	}
+	if n = min(want-n, len(scans), maxEarlyReports); n > 0 {
+		byLast(scans)
+		for _, s := range scans[:n] {
+			t.finalize(s)
+		}
 	}
 }
 

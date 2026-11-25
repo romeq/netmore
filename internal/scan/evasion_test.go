@@ -157,6 +157,43 @@ func TestJoinedConnectionsAndBackscatterAreQuiet(t *testing.T) {
 	}
 }
 
+// quietest are then reported early so a new scanner still gets a session.
+func TestFullSessionTableAdmitsNewScanner(t *testing.T) {
+	isLocal := func(a netip.Addr) bool { return a == host }
+	var early int
+	tr := NewTracker(Config{MaxSessions: 100}, isLocal, nil, func(r *Report) {
+		if r.Final {
+			early++
+		}
+	})
+	at := t0
+	syn := func(src netip.Addr, port int) {
+		tr.Handle(&packet.Packet{Time: at, Src: src, Dst: host, Proto: packet.ProtoTCP, SrcPort: 1, DstPort: uint16(port),
+			TCP: &packet.TCP{Flags: packet.SYN, Window: 1024, Options: nmapSynOpts}})
+	}
+	for i := range 100 {
+		at = at.Add(time.Millisecond)
+		for port := range 3 {
+			syn(spoofed(i), port)
+		}
+	}
+	if len(tr.sessions) != 100 || !tr.sessions[spoofed(0)].alerted {
+		t.Fatalf("%d sessions", len(tr.sessions))
+	}
+	at = at.Add(2 * time.Second)
+	late := netip.MustParseAddr("198.51.100.99")
+	for port := range 12 {
+		syn(late, port)
+	}
+	checkBounds(t, tr)
+	if s := tr.sessions[late]; s == nil || !s.alerted || len(s.distinct) != 12 {
+		t.Fatalf("late scanner exists=%v", s != nil)
+	}
+	if early == 0 || tr.sessions[spoofed(0)] != nil {
+		t.Errorf("%d early reports; oldest still held=%v", early, tr.sessions[spoofed(0)] != nil)
+	}
+}
+
 // and answers them, so the scan is reconstructed from the datagrams.
 func TestFragmentedScan(t *testing.T) {
 	dec := capture.NewDecoder(layers.LinkTypeRaw, 512)

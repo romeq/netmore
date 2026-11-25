@@ -82,9 +82,10 @@ scans still add up.
 500 000 flows and ICMP probes, and 1 048 576 targets and port records in all (262 144 per
 source). When the records run out, sources that never became scanners are dropped first,
 then the largest running scan is reported early; a report that hit its source's limit says
-so in a note. At most 1024 fragmented datagrams per interface are reassembled at a time.
-For linking SSH activity to earlier scans and bans, the last 24 hours of up to 100 000
-sources are remembered.
+so in a note. When the sources are all scans, the least recently active are reported early
+to make room, so a flood of them cannot keep the next scanner out. At most 1024 fragmented
+datagrams per interface are reassembled at a time. For linking SSH activity to earlier
+scans and bans, the last 24 hours of up to 100 000 sources are remembered.
 
 ## What is recognised
 
