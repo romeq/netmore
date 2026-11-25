@@ -19,22 +19,25 @@ import (
 )
 
 type Config struct {
-	Hostname       string          `yaml:"hostname"`
-	Interfaces     []string        `yaml:"interfaces"`
-	LocalAddresses []string        `yaml:"local_addresses"`
-	Allowlist      []string        `yaml:"allowlist"`
-	Capture        Capture         `yaml:"capture"`
-	Detection      Detection       `yaml:"detection"`
-	SSH            SSH             `yaml:"ssh"`
-	Origin         Origin          `yaml:"origin"`
-	Store          Store           `yaml:"store"`
-	Notify         Notify          `yaml:"notify"`
-	Ban            Ban             `yaml:"ban"`
-	Fail2ban       Fail2ban        `yaml:"fail2ban"`
-	CrowdSec       crowdsec.Config `yaml:"crowdsec"`
-	Doctor         Doctor          `yaml:"doctor"`
-	Followup       Followup        `yaml:"followup"`
-	Log            Log             `yaml:"log"`
+	Hostname       string   `yaml:"hostname"`
+	Interfaces     []string `yaml:"interfaces"`
+	LocalAddresses []string `yaml:"local_addresses"`
+	Allowlist      []string `yaml:"allowlist"`
+	// IPv6Prefix groups IPv6 sources: the addresses of one prefix this long
+	// count as one source and are banned together (128: each on its own).
+	IPv6Prefix int             `yaml:"ipv6_prefix"`
+	Capture    Capture         `yaml:"capture"`
+	Detection  Detection       `yaml:"detection"`
+	SSH        SSH             `yaml:"ssh"`
+	Origin     Origin          `yaml:"origin"`
+	Store      Store           `yaml:"store"`
+	Notify     Notify          `yaml:"notify"`
+	Ban        Ban             `yaml:"ban"`
+	Fail2ban   Fail2ban        `yaml:"fail2ban"`
+	CrowdSec   crowdsec.Config `yaml:"crowdsec"`
+	Doctor     Doctor          `yaml:"doctor"`
+	Followup   Followup        `yaml:"followup"`
+	Log        Log             `yaml:"log"`
 }
 
 // Followup watches every address that scanned the host for Window after its
@@ -171,13 +174,14 @@ func Default() *Config {
 			MaxWait:    time.Hour,
 			MaxWatched: 50000,
 		},
-		Store:    Store{Path: "/var/lib/netmore/events.jsonl"},
-		Notify:   Notify{MinSeverity: "medium", Cooldown: 10 * time.Minute, ScanProgress: true},
-		Ban:      Ban{RequireHandshake: true, Duration: 24 * time.Hour, CommandTimeout: 15 * time.Second},
-		Fail2ban: Fail2ban{Config: jail.Config{Mode: "client", Jail: "netmore", Client: "fail2ban-client", LogPath: "/var/log/netmore/bans.log"}},
-		CrowdSec: crowdsec.Config{URL: "http://127.0.0.1:8080"},
-		Doctor:   Doctor{Enabled: true, Interval: time.Hour, Notify: true},
-		Log:      Log{Level: "info", Format: "text"},
+		IPv6Prefix: 64,
+		Store:      Store{Path: "/var/lib/netmore/events.jsonl"},
+		Notify:     Notify{MinSeverity: "medium", Cooldown: 10 * time.Minute, ScanProgress: true},
+		Ban:        Ban{RequireHandshake: true, Duration: 24 * time.Hour, CommandTimeout: 15 * time.Second},
+		Fail2ban:   Fail2ban{Config: jail.Config{Mode: "client", Jail: "netmore", Client: "fail2ban-client", LogPath: "/var/log/netmore/bans.log"}},
+		CrowdSec:   crowdsec.Config{URL: "http://127.0.0.1:8080"},
+		Doctor:     Doctor{Enabled: true, Interval: time.Hour, Notify: true},
+		Log:        Log{Level: "info", Format: "text"},
 	}
 }
 
@@ -245,6 +249,9 @@ func (c *Config) Validate() error {
 	}
 	if _, err := ParsePrefixes(c.LocalAddresses); err != nil {
 		errs = append(errs, fmt.Errorf("local_addresses: %w", err))
+	}
+	if c.IPv6Prefix < 32 || c.IPv6Prefix > 128 {
+		errs = append(errs, errors.New("ipv6_prefix must be between 32 and 128"))
 	}
 	if _, err := event.ParseSeverity(c.Notify.MinSeverity); err != nil {
 		errs = append(errs, fmt.Errorf("notify.min_severity: %w", err))

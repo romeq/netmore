@@ -6,6 +6,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/romeq/netmore/internal/netgroup"
 	"github.com/romeq/netmore/internal/packet"
 )
 
@@ -37,6 +38,9 @@ type Config struct {
 	AlertDelay time.Duration
 	// LocalOS is shown as what an OS-detection scan would have learned.
 	LocalOS string
+	// Group decides which sources share a session (an IPv6 /64); the zero
+	// value gives each address its own.
+	Group netgroup.Grouper
 }
 
 func DefaultConfig() Config {
@@ -267,10 +271,12 @@ func (t *Tracker) session(p *packet.Packet) *Session {
 	if t.skip != nil && t.skip(p.Src) {
 		return nil
 	}
-	if s := t.sessions[p.Src]; s != nil {
+	key := t.cfg.Group.Key(p.Src)
+	if s := t.sessions[key]; s != nil {
 		if s.mac == "" {
 			s.mac = p.SrcMAC
 		}
+		s.saw(p.Src)
 		return s
 	}
 	if len(t.sessions) >= t.cfg.MaxSessions {
@@ -283,7 +289,8 @@ func (t *Tracker) session(p *packet.Packet) *Session {
 		}
 	}
 	s := newSession(p.Src, p.SrcMAC, p.Time)
-	t.sessions[p.Src] = s
+	s.key, s.net = key, t.cfg.Group.Of(p.Src)
+	t.sessions[key] = s
 	return s
 }
 
@@ -340,7 +347,7 @@ func (t *Tracker) makeRoom() {
 // drop ends s without a report and returns its records to the budget.
 func (t *Tracker) drop(s *Session) {
 	s.done = true
-	delete(t.sessions, s.src)
+	delete(t.sessions, s.key)
 	t.records -= s.records
 	s.records = 0
 }

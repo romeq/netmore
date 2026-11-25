@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/romeq/netmore/internal/netgroup"
 )
 
 var now = time.Date(2026, 11, 19, 12, 0, 0, 0, time.Local)
@@ -432,5 +434,35 @@ func TestTrackerIsBounded(t *testing.T) {
 		if len(u) > maxUserLength+len("…") || !utf8.ValidString(u) {
 			t.Errorf("user name kept as %q", u)
 		}
+	}
+}
+
+// Failures from the addresses of one IPv6 /64 add up, so rotating through
+// them does not stay under the threshold.
+func TestRotatingIPv6FailuresAddUp(t *testing.T) {
+	var got []Finding
+	tr := NewTracker(Config{Threshold: 5, FinalCounts: true, Group: netgroup.Grouper{Bits: 64}}, func(f Finding) { got = append(got, f) })
+	for i := range 6 {
+		e, _ := ParseMessage(fmt.Sprintf("Failed password for root from 2001:db8:bad:1::%x port 4000 ssh2", i+1))
+		e.Time = now.Add(time.Duration(i) * time.Second)
+		tr.Handle(e)
+		e, _ = ParseMessage(fmt.Sprintf("Failed password for root from 2001:db8:%x::1 port 4000 ssh2", i+1))
+		e.Time = now.Add(time.Duration(i) * time.Second)
+		tr.Handle(e)
+	}
+	brute := ofKind(got, FindBruteforce)
+	if len(brute) != 1 || brute[0].Failures != 5 || brute[0].Net != "2001:db8:bad:1::/64" || brute[0].Entry.Addr.String() != "2001:db8:bad:1::5" {
+		t.Fatalf("bruteforce findings: %+v", brute)
+	}
+	e, _ := ParseMessage("Accepted password for root from 2001:db8:bad:1::99 port 4001 ssh2")
+	e.Time = now.Add(10 * time.Second)
+	tr.Handle(e)
+	if last := got[len(got)-1]; last.Kind != FindLogin || last.PriorFailures != 6 || last.Net != "2001:db8:bad:1::/64" {
+		t.Fatalf("login finding: %+v", last)
+	}
+	got = nil
+	tr.Flush()
+	if brute = ofKind(got, FindBruteforce); len(brute) != 1 || brute[0].Failures != 6 || brute[0].Entry.Addr.String() != "2001:db8:bad:1::6" {
+		t.Errorf("final counts: %+v", brute)
 	}
 }

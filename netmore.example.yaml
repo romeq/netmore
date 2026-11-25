@@ -21,6 +21,12 @@ allowlist: []
 #  - 192.0.2.0/24
 #  - 203.0.113.7
 
+# An IPv6 host can use any address of its prefix, so IPv6 sources in one
+# prefix of this length count as one source: their probes and failed logins
+# add up, and a ban covers the prefix too. 128 keeps each address apart (for
+# providers that give unrelated hosts addresses of one /64).
+ipv6_prefix: 64
+
 capture:
   enabled: true
   # Bytes kept per packet; enough for headers plus banners and HTTP heads.
@@ -175,17 +181,19 @@ ban:
   recheck: 10m
   # Ban length for CrowdSec and the command; fail2ban uses its jail's bantime.
   duration: 24h
-  # Run a program for every ban (no shell). Placeholders: {ip}, {family}
-  # (ipv4/ipv6), {kind}, {reason}, {duration} (24h0m0s), {seconds}. Examples:
-  #   CSF:       [csf, -td, "{ip}", "{seconds}", "netmore {kind}"]
-  #   firewalld: [firewall-cmd, "--add-rich-rule=rule family={family} source address={ip} drop", "--timeout={seconds}"]
-  #   ipset:     [ipset, add, netmore, "{ip}", timeout, "{seconds}", -exist]
+  # Run a program for every ban (no shell). Placeholders: {ip}, {net} (an
+  # IPv6 source's network, else the address), {family} (ipv4/ipv6), {kind},
+  # {reason}, {duration} (24h0m0s), {seconds}. Examples:
+  #   CSF:       [csf, -td, "{net}", "{seconds}", "netmore {kind}"]
+  #   firewalld: [firewall-cmd, "--add-rich-rule=rule family={family} source address={net} drop", "--timeout={seconds}"]
+  #   ipset:     [ipset, add, netmore, "{net}", timeout, "{seconds}", -exist]   # a hash:net set
   command: []
   command_timeout: 15s
 
 fail2ban:
   enabled: false
-  # client: `fail2ban-client set <jail> banip <ip>` (immediate, needs root)
+  # client: `fail2ban-client set <jail> banip <ip>`, then the network of an
+  #         IPv6 source (immediate, needs root)
   # log:    append to log_path, watched by contrib/fail2ban (no root needed)
   # both:   do both
   # Addresses in the jail's ignoreip are never banned (fail2ban itself

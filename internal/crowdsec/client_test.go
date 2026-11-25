@@ -105,6 +105,15 @@ func TestCrowdSecBan(t *testing.T) {
 	if l.logins.Load() != 1 || l.lastAlert[0]["decisions"].([]any)[0].(map[string]any)["duration"] != "24h0m0s" {
 		t.Errorf("logins %d alert %v", l.logins.Load(), l.lastAlert)
 	}
+	// A source's IPv6 network is a Range decision next to its address.
+	r := ban.Request{IP: netip.MustParseAddr("2001:db8:1:2::7"), Net: netip.MustParsePrefix("2001:db8:1:2::/64"), Kind: "scan_report"}
+	if err := c.Ban(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	decs := l.lastAlert[0]["decisions"].([]any)
+	if len(decs) != 2 || decs[1].(map[string]any)["scope"] != "Range" || decs[1].(map[string]any)["value"] != "2001:db8:1:2::/64" {
+		t.Errorf("decisions %v", decs)
+	}
 }
 
 func TestCrowdSecRelogin(t *testing.T) {
@@ -185,6 +194,11 @@ func TestShareAndWhitelists(t *testing.T) {
 	}
 	if o := l.lastAlert[0]["decisions"].([]any)[0].(map[string]any)["origin"]; o != "crowdsec" {
 		t.Errorf("share: origin %v", o)
+	}
+	// ::1 is whitelisted, so ::/64 is not banned whole.
+	err = c.Ban(context.Background(), ban.Request{IP: netip.MustParseAddr("::2"), Net: netip.MustParsePrefix("::/64"), Kind: "scan_report"})
+	if !errors.Is(err, ban.ErrAddressOnly) || len(l.lastAlert[0]["decisions"].([]any)) != 1 {
+		t.Errorf("overlapping whitelist: %v, %v", err, l.lastAlert[0]["decisions"])
 	}
 }
 

@@ -274,9 +274,9 @@ type alert struct {
 	Decisions       []decision `json:"decisions"`
 }
 
-// whitelistedBy returns the whitelist file covering ip, re-reading the
-// directory every 10 minutes.
-func (c *Client) whitelistedBy(ip netip.Addr) (whitelisted, bool) {
+// whitelistedBy returns the whitelist file overlapping net, which may be a
+// single address, re-reading the directory every 10 minutes.
+func (c *Client) whitelistedBy(net netip.Prefix) (whitelisted, bool) {
 	if c.whitelists == "-" {
 		return whitelisted{}, false
 	}
@@ -287,7 +287,7 @@ func (c *Client) whitelistedBy(ip netip.Addr) (whitelisted, bool) {
 		c.wl = readWhitelists(c.whitelists)
 	}
 	for _, w := range c.wl {
-		if w.prefix.Contains(ip) {
+		if w.prefix.Overlaps(net) {
 			return w, true
 		}
 	}
@@ -327,14 +327,16 @@ func readWhitelists(dir string) []whitelisted {
 
 // Exempt reports whether a CrowdSec parser whitelist covers ip.
 func (c *Client) Exempt(ip netip.Addr) (string, bool) {
-	if w, ok := c.whitelistedBy(ip.Unmap()); ok {
+	ip = ip.Unmap()
+	if w, ok := c.whitelistedBy(netip.PrefixFrom(ip, ip.BitLen())); ok {
 		return fmt.Sprintf("CrowdSec whitelist %s (%s)", w.file, w.prefix), true
 	}
 	return "", false
 }
 
-// Ban posts an alert carrying a ban decision for r.IP. The LAPI stores the
-// decision as given; profiles do not change it.
+// Ban posts an alert carrying a ban decision for r.IP and, unless a
+// whitelist overlaps it, one for r.Net (scope Range). The LAPI stores the
+// decisions as given; profiles do not change them.
 func (c *Client) Ban(ctx context.Context, r ban.Request) error {
 	if why, ok := c.Exempt(r.IP); ok {
 		return fmt.Errorf("%w by %s", ban.ErrIgnored, why)
@@ -346,11 +348,20 @@ func (c *Client) Ban(ctx context.Context, r ban.Request) error {
 	if d <= 0 {
 		d = 24 * time.Hour
 	}
+	decisions := []decision{{Origin: c.origin, Type: "ban", Scope: "Ip", Value: ip, Duration: d.String(), Scenario: scenario}}
+	var partial error
+	if r.Net.IsValid() {
+		if w, ok := c.whitelistedBy(r.Net); ok {
+			partial = fmt.Errorf("%w: CrowdSec whitelist %s (%s) is in %s", ban.ErrAddressOnly, w.file, w.prefix, r.Net)
+		} else {
+			decisions = append(decisions, decision{Origin: c.origin, Type: "ban", Scope: "Range", Value: r.Net.String(), Duration: d.String(), Scenario: scenario})
+		}
+	}
 	body := []alert{{
 		Scenario: scenario, ScenarioVersion: c.version, Message: "netmore: " + strings.ReplaceAll(r.Reason, "\n", " "),
 		EventsCount: 1, StartAt: now, StopAt: now, Leakspeed: "0", Events: []any{}, Remediation: true,
 		Source:    source{Scope: "Ip", Value: ip, IP: ip},
-		Decisions: []decision{{Origin: c.origin, Type: "ban", Scope: "Ip", Value: ip, Duration: d.String(), Scenario: scenario}},
+		Decisions: decisions,
 	}}
 	for attempt := 0; ; attempt++ {
 		tok, err := c.currentToken(ctx)
@@ -365,6 +376,9 @@ func (c *Client) Ban(ctx context.Context, r ban.Request) error {
 			c.mu.Unlock()
 			continue
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		return partial
 	}
 }

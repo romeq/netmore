@@ -15,6 +15,7 @@ import (
 	"github.com/romeq/netmore/internal/ban"
 	"github.com/romeq/netmore/internal/event"
 	"github.com/romeq/netmore/internal/followup"
+	"github.com/romeq/netmore/internal/netgroup"
 	"github.com/romeq/netmore/internal/notify"
 	"github.com/romeq/netmore/internal/origin"
 	"github.com/romeq/netmore/internal/scan"
@@ -36,7 +37,14 @@ type Options struct {
 	RequireHandshake bool
 	// Exempt says why an address must never be banned, such as this host's
 	// gateway or DNS resolver, or returns "".
-	Exempt         func(netip.Addr) string
+	Exempt func(netip.Addr) string
+	// Group decides which addresses are one source (an IPv6 /64): their
+	// scans and failures are remembered together and their network is
+	// banned with the address. The zero value keeps addresses apart.
+	Group netgroup.Grouper
+	// NetExempt says why a network must not be banned whole, such as an
+	// allowlisted address in it, or returns "".
+	NetExempt      func(netip.Prefix) string
 	Trusted        func(netip.Addr) bool
 	IsLocal        func(netip.Addr) bool
 	NotifyLogins   bool
@@ -55,11 +63,15 @@ type Options struct {
 	TickEvery time.Duration
 }
 
+// history is what the engine remembers of a source: an address, or the
+// addresses of one network (see Options.Group).
 type history struct {
 	scanAt    time.Time
 	scanTitle string
+	scanSrc   netip.Addr
 	failures  int
 	bannedAt  time.Time
+	bannedIP  netip.Addr
 	seen      time.Time
 	// banning is the source's ban that has not finished yet.
 	banning *pendingBan
@@ -102,6 +114,9 @@ func New(opt Options) *Engine {
 	}
 	if opt.Exempt == nil {
 		opt.Exempt = func(netip.Addr) string { return "" }
+	}
+	if opt.NetExempt == nil {
+		opt.NetExempt = func(netip.Prefix) string { return "" }
 	}
 	return &Engine{opt: opt, in: make(chan func(context.Context), 1024), hist: map[netip.Addr]*history{},
 		bans: make(chan *pendingBan, maxPendingBans), results: make(chan func(), maxPendingBans)}
@@ -217,10 +232,11 @@ func (e *Engine) gc() {
 const maxHistory = 100000
 
 func (e *Engine) history(ip netip.Addr) *history {
-	h := e.hist[ip]
+	k := e.opt.Group.Key(ip)
+	h := e.hist[k]
 	if h == nil {
 		h = &history{}
-		e.hist[ip] = h
+		e.hist[k] = h
 	}
 	h.seen = time.Now()
 	return h
@@ -254,10 +270,10 @@ func scanHeadline(r *scan.Report) string {
 // ScanEvent builds the event for a scan report; exported for offline use.
 func ScanEvent(r *scan.Report, host string) *event.Event {
 	kind := event.ScanReport
-	title := fmt.Sprintf("Scan from %s: %s", r.Source, scanHeadline(r))
+	title := fmt.Sprintf("Scan from %s: %s", r.From(), scanHeadline(r))
 	if !r.Final {
 		kind = event.ScanAlert
-		title = fmt.Sprintf("Scan in progress from %s: %s", r.Source, scanHeadline(r))
+		title = fmt.Sprintf("Scan in progress from %s: %s", r.From(), scanHeadline(r))
 	} else if open := r.Count("open"); r.PortsProbed > 0 {
 		title += fmt.Sprintf(" (%d open of %d probed)", open, r.PortsProbed)
 	}
@@ -314,6 +330,7 @@ func (e *Engine) handleScan(ctx context.Context, r *scan.Report) {
 	h := e.history(r.Source)
 	h.scanAt = r.End
 	h.scanTitle = ev.Title
+	h.scanSrc = r.Source
 	o := e.lookup(ctx, r.Source)
 	o.Hops = r.Path.Hops
 	o.OSGuess = r.Path.OSGuess
@@ -348,6 +365,7 @@ var banWait = 5 * time.Second
 // pendingBan is a ban queued for the backends and the event that caused it.
 type pendingBan struct {
 	ip        netip.Addr
+	net       netip.Prefix // banned along with ip when valid
 	h         *history
 	ev        *event.Event
 	notify    bool
@@ -361,7 +379,7 @@ func (e *Engine) banWorker(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case b := <-e.bans:
-			results, skipped := e.opt.Ban.Ban(ctx, b.ip, string(b.ev.Kind), b.ev.Title)
+			results, skipped := e.opt.Ban.Ban(ctx, b.ip, b.net, string(b.ev.Kind), b.ev.Title)
 			e.results <- func() { e.banned(b, results, skipped) }
 		}
 	}
@@ -401,15 +419,22 @@ func (e *Engine) banThenPublish(ev *event.Event, ip netip.Addr, h *history, veri
 	switch {
 	case why != "":
 		ev.Actions = append(ev.Actions, "not banned: "+why)
-	case h.banning != nil:
+	case h.banning != nil && h.banning.ip == ip:
 		ev.Actions = append(ev.Actions, "ban pending")
-	case !h.bannedAt.IsZero() && time.Since(h.bannedAt) < time.Hour:
+	case !h.bannedAt.IsZero() && time.Since(h.bannedAt) < time.Hour && h.bannedIP == ip:
 		ev.Actions = append(ev.Actions, "already banned "+h.bannedAt.Format("15:04:05"))
 	case e.pending >= maxPendingBans:
 		ev.Actions = append(ev.Actions, "not banned: too many bans pending")
 		e.opt.Log.Warn("ban queue full", "ip", ip)
 	default:
 		b := &pendingBan{ip: ip, h: h, ev: ev, notify: notifyIt, deadline: time.Now().Add(banWait)}
+		if net := e.opt.Group.Of(ip); netgroup.Wide(net) {
+			if why := e.opt.NetExempt(net); why != "" {
+				ev.Actions = append(ev.Actions, "not banning "+net.String()+": "+why)
+			} else {
+				b.net = net
+			}
+		}
 		h.banning = b
 		e.pending++
 		e.waiting = append(e.waiting, b)
@@ -444,28 +469,41 @@ func (e *Engine) banned(b *pendingBan, results []ban.Result, skipped bool) {
 	}
 	ev, ip, h := b.ev, b.ip, b.h
 	var acts, done []string
+	var net netip.Prefix
 	for _, r := range results {
 		switch {
 		case errors.Is(r.Err, ban.ErrIgnored):
 			acts = append(acts, "not banned: "+r.Err.Error())
+		case errors.Is(r.Err, ban.ErrAddressOnly):
+			done = append(done, r.Backend)
+			acts = append(acts, r.Backend+" "+r.Err.Error())
 		case r.Err != nil:
 			e.opt.Log.Error("ban failed", "ip", ip, "via", r.Backend, "err", r.Err)
 			acts = append(acts, "ban failed ("+r.Backend+"): "+r.Err.Error())
 		default:
 			done = append(done, r.Backend)
+			if r.NetBanned() {
+				net = r.Net
+			}
 		}
 	}
 	if !skipped && len(done) > 0 {
-		h.bannedAt = time.Now()
+		h.bannedAt, h.bannedIP = time.Now(), ip
 		via := strings.Join(done, ", ")
-		acts = append(acts, "banned via "+via)
+		what := ip.String()
+		if net.IsValid() {
+			what += " and " + net.String()
+			acts = append(acts, "banned with "+net.String()+" via "+via)
+		} else {
+			acts = append(acts, "banned via "+via)
+		}
 		if e.opt.Followup != nil {
 			e.opt.Followup.Banned(ip, h.bannedAt)
 			e.opt.Followup.Add(ip, followup.BanEntry(h.bannedAt, "banned via "+via+" ("+string(ev.Kind)+")"))
 		}
 		e.publish(&event.Event{
 			ID: e.id("ban"), Time: time.Now(), Kind: event.Ban, Severity: ev.Severity, Host: e.opt.Hostname,
-			Source: ip.String(), Title: "Banned " + ip.String(),
+			Source: ip.String(), Title: "Banned " + what,
 			Summary: "Triggered by: " + ev.Title + "\nVia: " + via + " (" + string(ev.Kind) + ")", Origin: ev.Origin,
 		}, false)
 	}
@@ -513,6 +551,14 @@ func (e *Engine) silenced(ev *event.Event) bool {
 	return err == nil && e.opt.Trusted(ip)
 }
 
+// scannedFrom names who in h scanned the host, as seen from ip.
+func scannedFrom(h *history, ip netip.Addr) string {
+	if !h.scanSrc.IsValid() || h.scanSrc == ip {
+		return "This address"
+	}
+	return h.scanSrc.String() + ", in the same network,"
+}
+
 func (e *Engine) handleSSH(ctx context.Context, f sshmon.Finding) {
 	if f.Kind == sshmon.FindFailure {
 		e.handleFailure(f)
@@ -546,11 +592,15 @@ func (e *Engine) handleSSH(ctx context.Context, f sshmon.Finding) {
 		if f.PriorFailures >= threshold || h.failures >= threshold {
 			ev.Severity = event.Critical
 			ev.Title = "Possible successful brute force: " + ev.Title
-			fmt.Fprintf(&b, "Preceded by %d failed attempts from the same address\n", max(f.PriorFailures, h.failures))
+			from := "the same address"
+			if f.Net != "" {
+				from = "its network " + f.Net
+			}
+			fmt.Fprintf(&b, "Preceded by %d failed attempts from %s\n", max(f.PriorFailures, h.failures), from)
 		}
 		if !h.scanAt.IsZero() && time.Since(h.scanAt) < 24*time.Hour {
 			ev.Severity = event.Critical
-			fmt.Fprintf(&b, "This address scanned the host at %s: %s\n", h.scanAt.Format("2006-01-02 15:04"), h.scanTitle)
+			fmt.Fprintf(&b, "%s scanned the host at %s: %s\n", scannedFrom(h, ip), h.scanAt.Format("2006-01-02 15:04"), h.scanTitle)
 		}
 		notifyIt = e.opt.NotifyLogins
 		if e.opt.Followup != nil && ip.IsValid() {
@@ -559,10 +609,15 @@ func (e *Engine) handleSSH(ctx context.Context, f sshmon.Finding) {
 	case sshmon.FindBruteforce:
 		ev.Kind, ev.Severity = event.SSHBruteforce, event.High
 		h.failures = max(h.failures, f.Failures)
-		ev.Title = fmt.Sprintf("SSH brute force from %s: %d failures since %s", src, f.Failures, f.Since.Format("15:04:05"))
+		who := src
+		if f.Net != "" {
+			who = f.Net
+			fmt.Fprintf(&b, "Latest address: %s\n", src)
+		}
+		ev.Title = fmt.Sprintf("SSH brute force from %s: %d failures since %s", who, f.Failures, f.Since.Format("15:04:05"))
 		fmt.Fprintf(&b, "Users tried: %s\n", strings.Join(f.TopUsers(10), ", "))
 		if !h.scanAt.IsZero() && time.Since(h.scanAt) < 24*time.Hour {
-			fmt.Fprintf(&b, "This address scanned the host at %s\n", h.scanAt.Format("2006-01-02 15:04"))
+			fmt.Fprintf(&b, "%s scanned the host at %s\n", scannedFrom(h, ip), h.scanAt.Format("2006-01-02 15:04"))
 		}
 	case sshmon.FindProbe:
 		ev.Kind, ev.Severity = event.SSHProbe, event.Low

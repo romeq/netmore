@@ -12,7 +12,7 @@ import (
 // the scanner would have seen, followed by NetMore's notes.
 func Render(r *Report) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# NetMore reconstruction of a scan from %s\n", r.Source)
+	fmt.Fprintf(&b, "# NetMore reconstruction of a scan from %s\n", r.From())
 	fmt.Fprintf(&b, "# Equivalent command: %s\n", r.Command)
 	fmt.Fprintf(&b, "# %s -> %s (%ss), %d probe packets\n",
 		r.Start.UTC().Format("2006-01-02 15:04:05"), r.End.UTC().Format("15:04:05 UTC"), seconds(r.End.Sub(r.Start)), r.Probes)

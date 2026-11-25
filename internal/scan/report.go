@@ -3,42 +3,50 @@ package scan
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/romeq/netmore/internal/netgroup"
 	"github.com/romeq/netmore/internal/packet"
 )
 
 type Report struct {
-	ID             string             `json:"id"`
-	Final          bool               `json:"final"`
-	Source         netip.Addr         `json:"source"`
-	SourceMAC      string             `json:"source_mac,omitempty"`
-	Start          time.Time          `json:"start"`
-	End            time.Time          `json:"end"`
-	Tool           string             `json:"tool"`
-	Techniques     []TechniqueSummary `json:"techniques,omitempty"`
-	Discovery      []string           `json:"discovery,omitempty"`
-	OSDetection    *OSDetection       `json:"os_detection,omitempty"`
-	VersionScan    bool               `json:"version_scan,omitempty"`
-	Banners        bool               `json:"banners,omitempty"`
-	DefaultScripts bool               `json:"default_scripts,omitempty"`
-	VersionProbes  []string           `json:"version_probes,omitempty"`
-	ScriptProbes   []string           `json:"script_probes,omitempty"`
-	Requests       []string           `json:"requests,omitempty"`
-	ClientIdents   []string           `json:"client_idents,omitempty"`
-	Signatures     []string           `json:"signatures,omitempty"`
-	Command        string             `json:"command"`
-	Ports          string             `json:"ports,omitempty"`
-	Timing         string             `json:"timing,omitempty"`
-	Probes         int                `json:"probes"`
-	PortsProbed    int                `json:"ports_probed"`
-	Targets        []TargetReport     `json:"targets"`
-	Path           PathInfo           `json:"path"`
-	Traceroute     bool               `json:"traceroute,omitempty"`
-	Decoys         []netip.Addr       `json:"decoys,omitempty"`
+	ID     string     `json:"id"`
+	Final  bool       `json:"final"`
+	Source netip.Addr `json:"source"`
+	// SourceNet is the source's group when it is wider than one address
+	// (an IPv6 /64), and SourceAddrs the addresses of it that sent probes
+	// when there were several; MoreSourceAddrs says the list is cut short.
+	SourceNet       netip.Prefix       `json:"source_net,omitzero"`
+	SourceAddrs     []netip.Addr       `json:"source_addresses,omitempty"`
+	MoreSourceAddrs bool               `json:"more_source_addresses,omitempty"`
+	SourceMAC       string             `json:"source_mac,omitempty"`
+	Start           time.Time          `json:"start"`
+	End             time.Time          `json:"end"`
+	Tool            string             `json:"tool"`
+	Techniques      []TechniqueSummary `json:"techniques,omitempty"`
+	Discovery       []string           `json:"discovery,omitempty"`
+	OSDetection     *OSDetection       `json:"os_detection,omitempty"`
+	VersionScan     bool               `json:"version_scan,omitempty"`
+	Banners         bool               `json:"banners,omitempty"`
+	DefaultScripts  bool               `json:"default_scripts,omitempty"`
+	VersionProbes   []string           `json:"version_probes,omitempty"`
+	ScriptProbes    []string           `json:"script_probes,omitempty"`
+	Requests        []string           `json:"requests,omitempty"`
+	ClientIdents    []string           `json:"client_idents,omitempty"`
+	Signatures      []string           `json:"signatures,omitempty"`
+	Command         string             `json:"command"`
+	Ports           string             `json:"ports,omitempty"`
+	Timing          string             `json:"timing,omitempty"`
+	Probes          int                `json:"probes"`
+	PortsProbed     int                `json:"ports_probed"`
+	Targets         []TargetReport     `json:"targets"`
+	Path            PathInfo           `json:"path"`
+	Traceroute      bool               `json:"traceroute,omitempty"`
+	Decoys          []netip.Addr       `json:"decoys,omitempty"`
 	// Handshake is true once the source completed a TCP handshake with this
 	// host, which proves its address; any other probe can be forged.
 	Handshake bool `json:"handshake,omitempty"`
@@ -116,6 +124,22 @@ func protoName(p uint8) string {
 	return "ip"
 }
 
+// From names the source: its address, or its network when several of the
+// network's addresses sent probes.
+func (r *Report) From() string {
+	if len(r.SourceAddrs) < 2 {
+		return r.Source.String()
+	}
+	return fmt.Sprintf("%s (%s addresses)", r.SourceNet, r.addrCount())
+}
+
+func (r *Report) addrCount() string {
+	if r.MoreSourceAddrs {
+		return strconv.Itoa(len(r.SourceAddrs)) + "+"
+	}
+	return strconv.Itoa(len(r.SourceAddrs))
+}
+
 func (r *Report) TechniqueNames() []string {
 	var out []string
 	for _, t := range r.Techniques {
@@ -183,6 +207,13 @@ func (t *Tracker) build(s *Session, final bool) *Report {
 		Probes:     s.probes,
 		Handshake:  s.handshakes > 0,
 		Fragmented: s.fragmented > 0 && s.fragmented*2 >= s.probes,
+	}
+	if netgroup.Wide(s.net) {
+		r.SourceNet = s.net
+		if len(s.addrs) > 1 {
+			r.SourceAddrs = slices.Clone(s.addrs)
+			r.MoreSourceAddrs = s.moreAddrs
+		}
 	}
 
 	excluded := map[*record]bool{}
@@ -713,6 +744,16 @@ func notes(s *Session, r *Report) []string {
 	}
 	if s.halfOpen > 0 {
 		out = append(out, fmt.Sprintf("scanner's kernel reset %d half-open connections (SYN-ACK answered with RST)", s.halfOpen))
+	}
+	if len(r.SourceAddrs) > 1 {
+		var as []string
+		for _, a := range r.SourceAddrs[:min(len(r.SourceAddrs), 4)] {
+			as = append(as, a.String())
+		}
+		if len(r.SourceAddrs) > 4 || r.MoreSourceAddrs {
+			as = append(as, "…")
+		}
+		out = append(out, fmt.Sprintf("probes came from %s addresses of %s (%s), counted as one source", r.addrCount(), r.SourceNet, strings.Join(as, ", ")))
 	}
 	if s.fragmented > 0 {
 		out = append(out, fmt.Sprintf("%d probes arrived as IP fragments (-f or --mtu), which the host reassembled", s.fragmented))

@@ -3,6 +3,7 @@ package scan
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -225,8 +226,14 @@ type distinctKey struct {
 }
 
 type Session struct {
-	id          string
-	src         netip.Addr
+	id  string
+	src netip.Addr // the first address
+	// key stands for the session's source group in Tracker.sessions; net is
+	// the group, and addrs the addresses in it that sent probes.
+	key         netip.Addr
+	net         netip.Prefix
+	addrs       []netip.Addr
+	moreAddrs   bool
 	mac         string
 	first, last time.Time
 	targets     map[netip.Addr]*target
@@ -260,6 +267,9 @@ func newSession(src netip.Addr, mac string, at time.Time) *Session {
 	return &Session{
 		id:        fmt.Sprintf("%s-%d", strings.NewReplacer(":", "_", ".", "_").Replace(src.String()), at.UnixMilli()),
 		src:       src,
+		key:       src,
+		net:       netip.PrefixFrom(src, src.BitLen()),
+		addrs:     []netip.Addr{src},
 		mac:       mac,
 		first:     at,
 		last:      at,
@@ -273,6 +283,24 @@ func newSession(src netip.Addr, mac string, at time.Time) *Session {
 		stackTTL:  map[uint8]int{},
 		discovery: map[string]*discovery{},
 	}
+}
+
+// maxSourceAddrs bounds the addresses of its group a session lists.
+const maxSourceAddrs = 16
+
+// saw notes that a, in s's group, sent a probe.
+func (s *Session) saw(a netip.Addr) {
+	if a == s.addrs[len(s.addrs)-1] || s.moreAddrs {
+		return
+	}
+	if slices.Contains(s.addrs, a) {
+		return
+	}
+	if len(s.addrs) == maxSourceAddrs {
+		s.moreAddrs = true
+		return
+	}
+	s.addrs = append(s.addrs, a)
 }
 
 func (s *Session) touch(t time.Time) {

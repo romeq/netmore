@@ -15,6 +15,7 @@ import (
 
 	"github.com/romeq/netmore/internal/ban"
 	"github.com/romeq/netmore/internal/event"
+	"github.com/romeq/netmore/internal/netgroup"
 	"github.com/romeq/netmore/internal/scan"
 	"github.com/romeq/netmore/internal/sshmon"
 )
@@ -392,5 +393,68 @@ func TestBanRequiresProvenSource(t *testing.T) {
 	}
 	if len(want) > 0 || bans != 2 {
 		t.Errorf("missing %v, %d bans", want, bans)
+	}
+}
+
+type recordingBackend struct{ reqs *[]ban.Request }
+
+func (b recordingBackend) Name() string { return "rec" }
+func (b recordingBackend) Close()       {}
+func (b recordingBackend) Ban(_ context.Context, r ban.Request) error {
+	*b.reqs = append(*b.reqs, r)
+	return nil
+}
+
+// An IPv6 source can use any address of its /64, so the network is banned
+// with the address, unless an address that must never be banned is in it,
+// and what one address did counts for the others.
+func TestIPv6NetworkBans(t *testing.T) {
+	var reqs []ban.Request
+	kept := netip.MustParsePrefix("2001:db8:9:9::/64")
+	r := newRig(t, filepath.Join(t.TempDir(), "events.jsonl"), fuCfg, func(o *Options) {
+		o.Ban = ban.NewManager(time.Hour, time.Hour, recordingBackend{&reqs})
+		o.BanOn = map[event.Kind]bool{event.SSHBruteforce: true}
+		o.BanMin = event.Medium
+		o.Group = netgroup.Grouper{Bits: 64}
+		o.NetExempt = func(p netip.Prefix) string {
+			if p == kept {
+				return "allowlisted 2001:db8:9:9::5 is in it"
+			}
+			return ""
+		}
+	})
+	r.start()
+	brute := func(addr string) {
+		f := failure(t, "Failed password for root from "+addr+" port 5001 ssh2")
+		f.Kind, f.Failures, f.Since = sshmon.FindBruteforce, 10, time.Now()
+		r.e.SSH(f)
+	}
+	r.e.Scan(scanFrom(netip.MustParseAddr("2001:db8:1:2::1")))
+	brute("2001:db8:1:2::1")
+	brute("2001:db8:1:2::2")
+	brute("2001:db8:9:9::1")
+	login := failure(t, "Accepted publickey for root from 2001:db8:1:2::77 port 5002 ssh2")
+	login.Kind = sshmon.FindLogin
+	r.e.SSH(login)
+	got := r.stop()
+	want := map[string]string{
+		"2001:db8:1:2::1": "banned with 2001:db8:1:2::/64 via rec",
+		"2001:db8:1:2::2": "banned via rec",
+		"2001:db8:9:9::1": "not banning 2001:db8:9:9::/64: allowlisted 2001:db8:9:9::5 is in it | banned via rec",
+	}
+	for _, ev := range got {
+		switch ev.Kind {
+		case event.SSHBruteforce:
+			if acts := strings.Join(ev.Actions, " | "); acts != want[ev.Source] {
+				t.Errorf("%s: actions %q, want %q", ev.Source, acts, want[ev.Source])
+			}
+		case event.SSHLogin:
+			if ev.Severity != event.Critical || !strings.Contains(ev.Summary, "2001:db8:1:2::1, in the same network, scanned the host") {
+				t.Errorf("login %s: %s", ev.Severity, ev.Summary)
+			}
+		}
+	}
+	if len(reqs) != 3 || reqs[0].Net.String() != "2001:db8:1:2::/64" || reqs[1].Net.IsValid() || reqs[2].Net.IsValid() {
+		t.Errorf("requests %+v", reqs)
 	}
 }

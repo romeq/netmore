@@ -11,9 +11,11 @@ import (
 	"github.com/gopacket/gopacket/layers"
 
 	"github.com/romeq/netmore/internal/capture"
+	"github.com/romeq/netmore/internal/netgroup"
 	"github.com/romeq/netmore/internal/packet"
 )
 
+// A port scan whose probes are shaped like nmap's OS-detection probes is
 // still a port scan: the ports are reported, from the first one.
 func TestOSShapedPortScan(t *testing.T) {
 	s := newSim(t, true)
@@ -49,6 +51,7 @@ func TestOSShapedPortScan(t *testing.T) {
 	}
 }
 
+// Real OS detection probes one open and one closed TCP port and one closed
 // UDP port; those probes add no rows to the port table.
 func TestOSDetectionAddsNoPorts(t *testing.T) {
 	s := newSim(t, true)
@@ -81,6 +84,7 @@ func TestOSDetectionAddsNoPorts(t *testing.T) {
 	}
 }
 
+// An ACK with data used to mark its four-tuple as a connection the capture
 // joined late, which hid a SYN probe sent from the same port afterwards.
 func TestDataBeforeSYNDoesNotHideProbe(t *testing.T) {
 	for _, answered := range []bool{true, false} {
@@ -134,6 +138,8 @@ func TestACKDataAndSYNACKScans(t *testing.T) {
 	}
 }
 
+// What a real stack sends without a SYN from this host: data on
+// connections that predate the capture, and SYN-ACKs to SYNs someone else
 // forged with this host's address (backscatter). Neither is a scan.
 func TestJoinedConnectionsAndBackscatterAreQuiet(t *testing.T) {
 	s := newSim(t, true)
@@ -157,6 +163,7 @@ func TestJoinedConnectionsAndBackscatterAreQuiet(t *testing.T) {
 	}
 }
 
+// Sources that each look like a scan can fill the session table; the
 // quietest are then reported early so a new scanner still gets a session.
 func TestFullSessionTableAdmitsNewScanner(t *testing.T) {
 	isLocal := func(a netip.Addr) bool { return a == host }
@@ -194,6 +201,7 @@ func TestFullSessionTableAdmitsNewScanner(t *testing.T) {
 	}
 }
 
+// nmap -f splits every probe into 8-byte fragments; the host reassembles
 // and answers them, so the scan is reconstructed from the datagrams.
 func TestFragmentedScan(t *testing.T) {
 	dec := capture.NewDecoder(layers.LinkTypeRaw, 512)
@@ -226,5 +234,41 @@ func TestFragmentedScan(t *testing.T) {
 	r := s.final()
 	if r.Command != "nmap -sS -f -p 1-20 10.0.0.5" || r.Count("closed") != 20 {
 		t.Errorf("command %q, states %v", r.Command, r.Targets[0].States)
+	}
+}
+
+// An IPv6 scanner that sends each probe from another address of its /64 is
+// one source.
+func TestRotatingIPv6SourceIsOneScan(t *testing.T) {
+	host6 := netip.MustParseAddr("2001:db8::5")
+	onLink := netip.MustParsePrefix("2001:db8::/64")
+	group := netgroup.Grouper{Bits: 64, Local: func(p netip.Prefix) bool { return p.Overlaps(onLink) }}
+	var reports []*Report
+	tr := NewTracker(Config{Group: group}, func(a netip.Addr) bool { return a == host6 }, nil, func(r *Report) { reports = append(reports, r) })
+	src := func(net uint16, i int) netip.Addr {
+		return netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 0xba, 0xd0, byte(net >> 8), byte(net), 0, 0, 0, 0, 0, 0, byte(i >> 8), byte(i)})
+	}
+	syn := func(from netip.Addr, port int) {
+		tr.Handle(&packet.Packet{Time: t0, Src: from, Dst: host6, Proto: packet.ProtoTCP, SrcPort: 40000, DstPort: uint16(port),
+			TCP: &packet.TCP{Flags: packet.SYN, Window: 64240, Options: linuxSynOpts}})
+	}
+	for port := range 40 {
+		syn(src(1, port), port) // one /64, a new address per probe
+		syn(src(uint16(100+port), 1), port)
+	}
+	// A neighbour of this host on its own network counts on its own.
+	for port := range 12 {
+		syn(netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 15: byte(0x10 + port)}), port)
+	}
+	tr.Flush()
+	if len(reports) != 1 {
+		t.Fatalf("%d reports", len(reports))
+	}
+	r := reports[0]
+	if r.SourceNet.String() != "2001:db8:bad0:1::/64" || len(r.SourceAddrs) != maxSourceAddrs || !r.MoreSourceAddrs || r.PortsProbed != 40 {
+		t.Fatalf("source %s %v more=%v, %d ports", r.SourceNet, r.SourceAddrs, r.MoreSourceAddrs, r.PortsProbed)
+	}
+	if !strings.Contains(r.Output, "scan from 2001:db8:bad0:1::/64 (16+ addresses)") {
+		t.Errorf("output:\n%s", r.Output)
 	}
 }

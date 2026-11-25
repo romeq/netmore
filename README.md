@@ -54,15 +54,15 @@ Nmap done: 1 IP address (1 host up) scanned in 32.74 seconds
                                                                   └──► notifiers (ntfy, …)
 ```
 
-**Probe/response matching.** The tracker keeps one session per source address and a flow
-table keyed by initiator → responder. Every probe is classified when it arrives, and the
-host's answer (SYN-ACK, RST, UDP reply, ICMP unreachable with the quoted original
-datagram) is matched back to it. Probes split into IP fragments (`-f`, `--mtu`) are
-reassembled as the host's stack does: only complete datagrams count, and a fragment that
-overlaps part of another discards the datagram. Port states then follow nmap's own rules
-per technique (e.g. FIN scan: RST → `closed`, silence → `open|filtered`; UDP: ICMP
-port-unreachable → `closed`). States with more than 25 ports collapse into a `Not shown:`
-line, as nmap does.
+**Probe/response matching.** The tracker keeps one session per source (an address, or an
+IPv6 network, see below) and a flow table keyed by initiator → responder. Every probe is
+classified when it arrives, and the host's answer (SYN-ACK, RST, UDP reply, ICMP
+unreachable with the quoted original datagram) is matched back to it. Probes split into IP
+fragments (`-f`, `--mtu`) are reassembled as the host's stack does: only complete
+datagrams count, and a fragment that overlaps part of another discards the datagram. Port
+states then follow nmap's own rules per technique (e.g. FIN scan: RST → `closed`,
+silence → `open|filtered`; UDP: ICMP port-unreachable → `closed`). States with more than
+25 ports collapse into a `Not shown:` line, as nmap does.
 
 **Why the reconstruction is the attacker's view.** On Linux, packet capture sees inbound
 packets *before* netfilter and outbound packets *after* it. So probes are recorded even
@@ -77,6 +77,13 @@ detection (so bans happen while the scan is running); the full `scan_report` fol
 `session_idle` (90 s) of silence, or every `session_max` (1 h) for very long scans.
 Activity below the threshold is remembered for `slow_scan_window` (6 h), so `-T0`/`-T1`
 scans still add up.
+
+**IPv6 sources.** An IPv6 host can use any address of its /64, so the addresses of one
+/64 (`ipv6_prefix`) count as one source: their probes add up to one scan, their failed
+SSH logins to one brute-force count, and a ban covers the network too (see
+[Banning](#banning)). Reports name the network and the addresses that sent probes.
+Addresses of networks this host is on, unique-local (`fc00::/7`) and link-local addresses
+count on their own.
 
 **Limits.** Sources can be spoofed, so what NetMore keeps is bounded: 100 000 sources,
 500 000 flows and ICMP probes, and 1 048 576 targets and port records in all (262 144 per
@@ -427,6 +434,13 @@ settings exempt: the netmore jail's `ignoreip` and CrowdSec's parser whitelists 
 otherwise bypassed by direct ban requests). These backend exemptions stop that backend's
 ban only: the other backends still ban, and the events are notified as usual.
 
+An IPv6 source can switch to any address of its /64, so its ban covers the network
+(`ipv6_prefix`) as well as the address, and another address of it that triggers a ban later
+is banned too. The network is left out, with the reason in the event's actions, when it
+overlaps the allowlist, the host's own addresses, gateways or resolvers, the jail's
+`ignoreip` or a CrowdSec whitelist. Where unrelated hosts share a /64 (some providers hand
+out single addresses of one), set `ipv6_prefix: 128`.
+
 Bans run beside detection, one at a time, so a slow backend never holds up capture or SSH
 alerts. An event waits up to 5 s for its ban and then goes out with `ban pending`; the
 `ban` event is stored once the backend answers. (`fail2ban.on`, `fail2ban.min_severity`
@@ -443,11 +457,15 @@ sudo make install-fail2ban && sudo fail2ban-client reload
 
 Then set `fail2ban.enabled: true`. Modes:
 
-- `client` (default) – runs `fail2ban-client set netmore banip <ip>`; immediate, needs root
-  (the fail2ban socket is root-only).
+- `client` (default) – runs `fail2ban-client set netmore banip <ip>`, then `banip` for an
+  IPv6 source's network; immediate, needs root (the fail2ban socket is root-only). Ban
+  actions that cannot block a network, such as `nftables` before fail2ban 1.1 (its sets
+  lack `flags interval`) or the `ipset` ones, log that failure in fail2ban's own log; the
+  address stays banned. Actions that hand the address to `iptables -s`
+  (`iptables-multiport`, `iptables-allports`, `netmore-iptables-raw`) block networks.
 - `log` – appends `… netmore[pid]: BAN <ip> kind=… reason="…"` to
   `/var/log/netmore/bans.log`, which the `netmore` jail watches. Works when NetMore runs
-  unprivileged.
+  unprivileged. It bans addresses only.
 - `both` – both of the above.
 
 The jail (`/etc/fail2ban/jail.d/netmore.conf`) uses `maxretry = 1`, `bantime = 1d` and the
@@ -489,7 +507,8 @@ crowdsec:
 ```
 
 Decisions last `ban.duration` (24h) and appear as scenario `netmore/<kind>`
-(`cscli decisions list`). They count as manual decisions, which CrowdSec's console only
+(`cscli decisions list`); an IPv6 source's network is a `Range` decision next to the `Ip`
+one. They count as manual decisions, which CrowdSec's console only
 shares with CrowdSec Central if you enabled `share_manual_decisions`; `crowdsec.share:
 true` sends them as alerts instead (shared per `share_custom`). Use a machine of its own –
 not the agent's `local_api_credentials.yaml` – and make sure a bouncer is running
@@ -498,15 +517,18 @@ not the agent's `local_api_credentials.yaml` – and make sure a bouncer is runn
 
 #### Any other firewall
 
-`ban.command` runs a program (no shell) for every ban, with `{ip}`, `{family}` (`ipv4`,
-`ipv6`), `{kind}`, `{reason}`, `{duration}` and `{seconds}` substituted:
+`ban.command` runs a program (no shell) for every ban, with `{ip}`, `{net}` (an IPv6
+source's network, else the address), `{family}` (`ipv4`, `ipv6`), `{kind}`, `{reason}`,
+`{duration}` and `{seconds}` substituted:
 
 ```yaml
 ban:
-  command: [csf, -td, "{ip}", "{seconds}", "netmore {kind}"]          # CSF/LFD
-  # command: [firewall-cmd, "--add-rich-rule=rule family={family} source address={ip} drop", "--timeout={seconds}"]
-  # command: [ipset, add, netmore, "{ip}", timeout, "{seconds}", -exist]
+  command: [csf, -td, "{net}", "{seconds}", "netmore {kind}"]          # CSF/LFD
+  # command: [firewall-cmd, "--add-rich-rule=rule family={family} source address={net} drop", "--timeout={seconds}"]
+  # command: [ipset, add, netmore, "{net}", timeout, "{seconds}", -exist]   # a hash:net set
 ```
+
+`{ip}` alone bans the address only, which an IPv6 source can step around.
 
 Under the systemd unit the filesystem is read-only: tools that write state (CSF writes
 `/etc/csf` and `/var/lib/csf`) need `ReadWritePaths=` in `sudo systemctl edit netmore`.
@@ -704,6 +726,7 @@ The most important settings:
 |---|---|---|
 | `interfaces` | first up non-loopback | capture interfaces (`any` on Linux for all) |
 | `allowlist` | – | trusted sources: never reported as scanners, never banned, notified only about logins and critical events |
+| `ipv6_prefix` | 64 | IPv6 sources in one prefix this long count as one source and are banned together; 128 keeps each address apart |
 | `capture.bpf` | `ip or ip6` | kernel filter; exclude trusted bulk traffic on busy hosts |
 | `detection.min_ports` | 10 | distinct ports before plain connections count as a scan |
 | `detection.session_idle` | 90s | silence that ends a scan and sends the full report |
@@ -897,7 +920,8 @@ and NetMore's report showed the same, delivered to a local ntfy server.
 - Latency is the scanner's kernel turnaround measured at this host, usually lower than the
   RTT nmap prints.
 - Follow-ups are matched by exact address: an attacker who scans from one address and
-  attacks from another (a botnet, a rotating IPv6 address) gets two unrelated timelines.
+  attacks from another (a botnet, another address of its IPv6 /64) gets two unrelated
+  timelines. Scans, SSH brute-force counts and bans do group an IPv6 /64.
 - A ban is only as fast as fail2ban: very fast scans (`-T4` SYN sweeps) usually finish
   their port phase before it lands; follow-up version, OS and script probing is cut off.
 
@@ -912,6 +936,7 @@ internal/sshmon     sshd log parsing, brute-force tracking, file/journald follow
 internal/followup   scanner timelines: entries, verdicts, watch timers, known indexers
 internal/engine     correlation, severity, bans, enrichment, storage, notification
 internal/ban        ban manager and the command backend
+internal/netgroup   which source addresses count as one (an IPv6 /64)
 internal/crowdsec   CrowdSec LAPI backend
 internal/doctor     checks of the software around NetMore (`netmore doctor`)
 internal/hostnet    default-route interfaces, virtual/VPN interface names, XDP detection
