@@ -181,6 +181,7 @@ type ChatWebhook struct {
 	name, URL, Channel string
 	Bold               string
 	Limit              int
+	Lists              bool                // "* " starts a list item
 	Defang             func(string) string // neutralises mention syntax
 	client             *http.Client
 }
@@ -188,7 +189,11 @@ type ChatWebhook struct {
 func (w *ChatWebhook) Name() string { return w.name }
 
 func (w *ChatWebhook) Send(ctx context.Context, m Message) error {
-	payload := map[string]string{"text": compose(w.Bold+noMarkup(w.Defang(m.Title))+w.Bold+"\n"+noMarkup(w.Defang(m.Body)), w.Defang(m.Details), w.Limit, "```")}
+	body := noMarkup(w.Defang(m.Body))
+	if w.Lists {
+		body = listed(body)
+	}
+	payload := map[string]string{"text": compose(w.Bold+noMarkup(w.Defang(m.Title))+w.Bold+"\n"+body, w.Defang(m.Details), w.Limit, "```")}
 	if w.Channel != "" {
 		payload["channel"] = w.Channel
 	}
@@ -199,14 +204,14 @@ func buildMattermost(c TargetConfig, name string) (Notifier, error) {
 	if c.URL == "" {
 		return nil, errors.New("url (incoming webhook) is required")
 	}
-	return &ChatWebhook{name: name, URL: c.URL, Channel: c.Channel, Bold: "**", Limit: 16000, Defang: noMentions, client: httpClient}, nil
+	return &ChatWebhook{name: name, URL: c.URL, Channel: c.Channel, Bold: "**", Limit: 16000, Lists: true, Defang: noMentions, client: httpClient}, nil
 }
 
 func buildRocketChat(c TargetConfig, name string) (Notifier, error) {
 	if c.URL == "" {
 		return nil, errors.New("url (incoming webhook) is required")
 	}
-	return &ChatWebhook{name: name, URL: c.URL, Channel: c.Channel, Bold: "*", Limit: 4900, Defang: noMentions, client: httpClient}, nil
+	return &ChatWebhook{name: name, URL: c.URL, Channel: c.Channel, Bold: "*", Limit: 4900, Lists: true, Defang: noMentions, client: httpClient}, nil
 }
 
 func buildGoogleChat(c TargetConfig, name string) (Notifier, error) {
@@ -229,7 +234,7 @@ func (z *Zulip) Name() string { return z.name }
 
 func (z *Zulip) Send(ctx context.Context, m Message) error {
 	form := url.Values{}
-	form.Set("content", compose("**"+noMarkup(noMentions(m.Title))+"**\n"+noMarkup(noMentions(m.Body)), noMentions(m.Details), 10000, "```"))
+	form.Set("content", compose("**"+noMarkup(noMentions(m.Title))+"**\n"+listed(noMarkup(noMentions(m.Body))), noMentions(m.Details), 10000, "```"))
 	if z.Channel != "" {
 		form.Set("type", "stream")
 		form.Set("to", z.Channel)

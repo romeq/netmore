@@ -65,6 +65,7 @@ type PagerDuty struct {
 
 func (p *PagerDuty) Name() string    { return p.name }
 func (p *PagerDuty) foldsIncidents() {}
+func (p *PagerDuty) keepsDetails()   {}
 
 func pagerDutySeverity(s event.Severity) string {
 	switch s {
@@ -122,6 +123,7 @@ type Opsgenie struct {
 
 func (o *Opsgenie) Name() string    { return o.name }
 func (o *Opsgenie) foldsIncidents() {}
+func (o *Opsgenie) keepsDetails()   {}
 
 func opsgeniePriority(s event.Severity) string {
 	switch s {
@@ -187,7 +189,7 @@ func (a *Apprise) Send(ctx context.Context, m Message) error {
 	}
 	title, text := headline(m)
 	if a.Markdown {
-		title, text = noMarkup(title), noMarkup(text)
+		title, text = noMarkup(title), listed(noMarkup(text))
 	}
 	payload := map[string]string{
 		"body":   compose(text, m.Details, 60000, fence),
@@ -227,7 +229,8 @@ type Command struct {
 	Argv []string
 }
 
-func (x *Command) Name() string { return x.name }
+func (x *Command) Name() string  { return x.name }
+func (x *Command) keepsDetails() {}
 
 // limitedBuffer keeps the first n bytes written to it and discards the rest
 // without failing the writer.

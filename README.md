@@ -24,24 +24,44 @@ configuration, and `netmore doctor` says when their configuration stops NetMore 
 working (see [Running alongside other software](#running-alongside-other-software)).
 
 ```
-[HIGH] Scan from 192.168.155.3: TCP SYN scan (-sS), service/version detection (-sV), OS detection (-O) (2 open of 2000 probed)
-Source: 192.168.155.3 (nm-attacker.nmnet) | private network | Linux/BSD/macOS-like stack (initial TTL 64)
-Tool: nmap
-Equivalent command: nmap -sS -sV -O -p 1-2000 192.168.155.2
-Scanner saw open: 22/tcp ssh (OpenSSH 9.7 (protocol 2.0)), 80/tcp http
-Actions: banned via fail2ban jail netmore
+[HIGH] web1: 192.168.155.3 scanned 1000 ports, 2 open
+→ Banned for 24h via CrowdSec
 
+Scanner saw and could have fingerprinted
+• OS: Linux 6.12.48
+• 22/tcp  OpenSSH 9.7 (protocol 2.0)
+• 80/tcp  nginx
+• 998 others closed
+
+Scan (nmap, HTTP probes)
+• Requested GET /, POST /sdk, GET /HNAP1 (+2 more)
+• nmap -sS -sV -O 192.168.155.2
+   • 1000 ports in 18s, from 07:00:52
+   • OS detection: 14 of 16 probes answered
+
+From 192.168.155.3
+• Private network
+• Linux/BSD/macOS-like TTL
+
+Previously
+• 2 scans (nmap, unidentified scanner)
+• 2 SSH probes, 10 HTTP connections, 1 failed SSH login
+```
+
+`netmore show 192.168.155.3` prints what the scanner saw as nmap would have:
+
+```
 # NetMore reconstruction of a scan from 192.168.155.3
 Nmap scan report for 192.168.155.2
 Host is up (0.0000040s latency).
-Not shown: 1998 closed tcp ports (reset)
+Not shown: 998 closed tcp ports (reset)
 PORT   STATE SERVICE REASON  VERSION
 22/tcp open  ssh     syn-ack OpenSSH 9.7 (protocol 2.0)
-80/tcp open  http    syn-ack
+80/tcp open  http    syn-ack nginx
 
-OS detection: 9/16 fingerprint probes answered; partial fingerprint; the scanner can only guess the OS
+OS detection: 14/16 fingerprint probes answered; the scanner likely identified this host's OS (Linux 6.12.48)
 Service detection: probes GetRequest, NULL
-Nmap done: 1 IP address (1 host up) scanned in 32.74 seconds
+Nmap done: 1 IP address (1 host up) scanned in 17.79 seconds
 ```
 
 ## How it works
@@ -147,13 +167,14 @@ reports:
 - `ssh_login` – every accepted login (user, method, key fingerprint). *Low*, so by default
   stored but not sent; *high* for root. Escalated to *critical* when it follows ≥ threshold
   failures from the same address ("possible successful brute force") or comes from an address
-  that scanned the host in the last 24 h.
+  that scanned the host in the last 24 h; at least *high* from one still watched for an
+  earlier scan.
 - `ssh_bruteforce` – failures from one source reach `bruteforce_threshold` within
   `bruteforce_window`; raised again each time the count doubles. Key-only servers are
   covered: invalid-user connections that close without a password attempt count too.
 - `ssh_probe` – banner grabs and scanner handshakes (`Did not receive identification
   string`, bad/mismatched protocol versions, failed key exchange). Flagged when the client
-  calls itself Nmap or the source was scanning.
+  calls itself Nmap or the source was scanning. Stored only: verdicts and `show` list them.
 
 ## What scanners do next
 
@@ -162,8 +183,8 @@ they are after it. Every address that scans the host stays **watched** for
 `followup.window` (7 days) after its latest activity, also across restarts, and everything
 it does goes on its **timeline**:
 
-- **SSH:** every failed login (users, methods), from the scan alert on, and any
-  successful login.
+- **SSH:** every failed login (users, methods), from the scan alert on, any successful
+  login, and probes that never got to a login.
 - **Connections to any port** after the scan ended, with what was sent first: the HTTP
   request line with `Host` and `User-Agent`, a TLS ClientHello with its server name, an
   SSH client ident (`SSH-2.0-libssh_0.9.6`), or the first bytes; connections that sent
@@ -177,28 +198,27 @@ Connections that turn out to be part of a new (slow) scan are reported as that s
 scan split by `detection.session_max` counts as one.
 
 **Notifications.** The first time a scanner comes back and *tries* something (an SSH login
-attempt, or data a service on this host answered), one `scan_return` alert goes out:
-
-```
-[HIGH] Scanner came back: 203.0.113.50 tried SSH 12 min after its scan
-Scanned 2026-11-19 10:02: -sS -sV, 1000 ports; saw 22/tcp ssh, 80/tcp http
-Since then:
-11-19 10:14:40  ssh       14 failures in 3m: root×9, admin×3, ubuntu×2 (password)
-```
+attempt, or data a service on this host answered), a `scan_return` event is stored, and
+bans it if `ban.on` says so. It is not sent: brute force and logins are notified at once by
+their own events, and everything else by the verdict.
 
 Once the address has 2 or more timeline entries (the scan is one) and has been quiet for
 `followup.quiet` (10m), a `scan_verdict` notification sends the whole timeline and a
-verdict. After that, every `followup.interval` (10m) a verdict update sends whatever is
-new, if anything. An address that never pauses gets its first verdict `followup.max_wait`
+verdict. After that, every `followup.update_interval` (24h) a verdict update sends whatever
+is new, if anything; until then it is stored every `followup.interval` (10m), so `show` has
+it. (Before `update_interval` existed, `interval` set how often updates were sent.) An address that never pauses gets its first verdict `followup.max_wait`
 (1h) after its second entry at the latest.
 
 ```
-[HIGH] Verdict for 203.0.113.50: came back and tried to log in
-11-19 10:02:11  scan      -sS -sV, 1000 ports; saw 22/tcp ssh, 80/tcp http
-11-19 10:14:40  ssh       14 failures in 3m: root×9, admin×3, ubuntu×2 (password)
-11-19 10:18:02  80/tcp    GET /wp-login.php HTTP/1.1 (Host: example.org; UA: Mozilla/5.0)
-11-19 10:18:03  ban       banned via fail2ban (ssh_bruteforce)
-11-19 11:30:00  22/tcp    40 attempts, blocked
+[HIGH] web1: 203.0.113.50 came back and tried to log in
+→ Banned via fail2ban at 10:18, 15 min after its scan
+
+What it did
+• 10:02  Scan (nmap): -sS -sV, 1000 ports; saw 22/tcp ssh, 80/tcp http
+• 10:14  14 failures in 3m: root×9, admin×3, ubuntu×2 (password)
+• 10:18  80/tcp  GET /wp-login.php HTTP/1.1 (Host: example.org; UA: Mozilla/5.0)
+• 10:18  Banned via fail2ban
+• 11:30  22/tcp  40 attempts, blocked
 ```
 
 The verdict is the first that applies of: *came back and tried to log in*, *came back*
@@ -211,7 +231,7 @@ the default `notify.min_severity`.
 Stretchoid) are labelled `known indexer (<name>)`, by AS number (needs the GeoIP ASN
 database) or by reverse DNS under the service's own domain that **resolves back to the
 address**: anyone can set their PTR record to `scanner.shodan.io`, only Shodan can make it
-resolve back. Their return alerts and verdicts are low unless they try to log in.
+resolve back. Their returns and verdicts are low unless they try to log in.
 `followup.indexers.reverse_dns` and `followup.indexers.asn` add more, e.g. domains seen in
 your logs such as `censys-scanner.com` or `binaryedge.ninja`. With `origin.reverse_dns:
 false`, only AS numbers are used.
@@ -647,7 +667,7 @@ service networks that probe nodes legitimately (Prometheus, health checks) belon
 
 `/var/lib/netmore/events.jsonl` holds every event as one JSON object per line (`id`,
 `time`, `kind`, `severity`, `host`, `source`, `title`, `summary`, `details`, `origin`,
-`actions`, `scan`, `ssh`; a few KB each). [`contrib/logging`](contrib/logging) has
+`actions`, `scan`, `ssh`, `followup`, `ban`, `past`, `scanned`; a few KB each). [`contrib/logging`](contrib/logging) has
 ready configurations – each validated with the shipper itself where it has a checker:
 
 | Shipper | File |
@@ -735,7 +755,7 @@ The most important settings:
 | `notify.min_severity` | medium | lower-severity events are stored, not sent |
 | `notify.cooldown` | 10m | one notification per (kind, source) per cooldown; logins are exempt |
 | `notify.scan_progress` | true | send a short alert when a scan starts; the report then arrives silently on targets that delivered it |
-| `notify.compact` | false | title and one line per notification, no reconstruction; `compact` on a target overrides it |
+| `notify.compact` | false | title and a few lines per notification; `compact` on a target overrides it |
 | `ban.on`, `ban.min_severity` | `scan_report`, `ssh_bruteforce`, medium | which events ban their source (`scan_return` bans when a scanner comes back) |
 | `ban.require_handshake` | true | ban a scanner only once it completed a TCP handshake, which a forged source cannot |
 | `fail2ban.enabled` | false | ban through fail2ban |
@@ -745,7 +765,8 @@ The most important settings:
 | `followup.enabled` | true | watch scanners after their scan ([What scanners do next](#what-scanners-do-next)) |
 | `followup.window` | 168h | how long a scanner stays watched after its latest activity |
 | `followup.quiet` | 10m | silence before an address with 2+ entries gets its first verdict |
-| `followup.interval` | 10m | after that, how often new entries are sent (if any) |
+| `followup.update_interval` | 24h | after that, how often a verdict update sends new entries (if any) |
+| `followup.interval` | 10m | how often new entries are stored |
 | `followup.max_wait` | 1h | first verdict at the latest this long after the second entry |
 | `followup.max_watched` | 50000 | watched addresses kept; the least recently active is dropped first |
 | `followup.indexers` | – | extra `reverse_dns` suffixes and `asn` numbers of known indexers |
@@ -781,11 +802,11 @@ notify:
 | `telegram` | `token`, `chat_id` | HTML message with `<pre>` block |
 | `gotify` | `url`, `token` | Markdown display extra |
 | `email` | `smtp_host`, `from`, `to` | port 587 STARTTLS by default, 465 implicit TLS, `username`/`password`; a server that does not offer STARTTLS is refused (anyone on the path can strip it), except on `localhost`; `starttls: false` sends without encryption |
-| `pushover` | `token` (application), `user_key` | priority 1 for critical, −1 below medium; monospace when a reconstruction is attached; optional `device` |
+| `pushover` | `token` (application), `user_key` | priority 1 for critical, −1 below medium; optional `device` |
 | `pushbullet` | `token` (access token) | note push; optional `device` (device iden) or `channel` (channel tag) |
 | `signal` | `url`, `from`, `to` | through a [signal-cli-rest-api](https://github.com/bbernhard/signal-cli-rest-api) server; `to` takes numbers and `group.…` IDs |
 | `matrix` | `url` (homeserver), `token` (access token), `room` | room ID (`!id:server`) or alias (`#name:server`, resolved once); HTML message with `<pre>` block |
-| `teams` | `url` | Microsoft Teams Workflows webhook; Adaptive Card coloured by severity, reconstruction in monospace |
+| `teams` | `url` | Microsoft Teams Workflows webhook; Adaptive Card coloured by severity |
 | `mattermost` | `url` | incoming webhook; optional `channel` override |
 | `rocketchat` | `url` | incoming webhook; optional `channel` override |
 | `googlechat` | `url` | space webhook (the full URL including `key` and `token`) |
@@ -799,30 +820,51 @@ Aliases: `smtp` = `email`, `msteams` = `teams`, `rocket.chat` = `rocketchat`, `g
 `gchat` = `googlechat`, `exec` = `command`. `url` also overrides the API endpoint of the
 hosted services (Pushover, Pushbullet, Telegram, PagerDuty, Opsgenie), e.g. for a proxy.
 
-With `notify.compact` (or `compact: true` on a target) a message is the title and at most
-one line: SSH logins and verdicts get the title only, scan reports the targeted ports, the
-open ports and the ban result, brute force the users tried and the ban result, other events
-the title and the ban result, and setup warnings the problems without the fixes. There is no
-reconstruction. A title-only message on ntfy shows the topic's display name above it (set one
-in the ntfy app). `webhook` and `command` keep the full `event` JSON.
+Every message is rendered from the event's data: the title says which host, who and what,
+then comes whether the source is banned, and lines or sections without data are left out.
+With `notify.compact` (or `compact: true` on a target) that is a few lines, e.g. the open
+ports, the kinds of scan and command, the ban and what the source did before:
+
+```
+[HIGH] web1: 203.0.113.9 scanned 1000 ports, 2 open
+22/tcp · 80/tcp
+SYN, versions, OS detection · nmap -sS -sV -O · took 18s
+Banned for 24h via CrowdSec
+Previously: 2 scans (nmap, unidentified scanner), 2 SSH probes, 10 HTTP connections
+```
+
+When the source was already banned, the title and the ban line say so (`Already banned
+before these attempts, at 06:18 for 24h via CrowdSec`), also after a restart; a ban from
+while a scan ran reads `Banned during this scan`. fail2ban decides how long its bans last,
+so they carry no duration, and one older than a day no longer counts. *Previously* counts
+what the address did since its first scan, in the order first seen, for as long as it is
+watched (`followup.window`); it needs `followup.enabled`.
+
+Scans by an address that was banned before they began are stored with the action `not
+notified: already banned before this scan` and not sent; the verdict lists them as `while
+banned`. One that saw open ports is sent, since the ban is evidently not blocking: it may
+have been lifted, have run out or cover only some ports.
+
+`webhook` and `command` keep the full `event` JSON.
 
 When a target delivered a scan's `scan_alert`, its `scan_report` follows silently, so the
 phone buzzes once per scan: ntfy, Pushover, Gotify, Telegram, Discord and Matrix lower the
 priority or suppress the sound, and PagerDuty and Opsgenie fold the follow-up into the same
 incident. A target that filtered or failed the alert gets a normal report.
 
-Without `compact`, a message carries the title, the summary (source/origin, tool,
-equivalent command, exposed ports, actions taken) and, for scans, the nmap-style
-reconstruction, truncated to each platform's limit. A scan's in-progress alert is the
-exception: it carries only the source and the ban result, except on PagerDuty and
-Opsgenie, whose incident keeps the first event's body and so gets the full alert. Delivery
+Without `compact`, a message has sections: what the scanner saw, the scan, where it came from
+and what the source did before, or the timeline, or how to fix a setup problem. Lists are
+capped and messages cut to each platform's limit. The raw nmap-style reconstruction is
+delivered by `webhook`, `command`, `pagerduty` and `opsgenie` only; `netmore show` prints it.
+A scan's in-progress alert is always short, except on PagerDuty and Opsgenie, whose incident
+keeps the first event's body and so gets the full alert. Delivery
 is asynchronous with three attempts. SSH logins and critical events have their own queue and
 are delivered first, so a flood of other events (for example from forged scanners, each with
 its own cooldown) cannot delay or drop them. Text the remote
 side chose (user names, requests) cannot mention a channel: mention syntax is neutralised
 per platform. On targets that render Markdown (ntfy, Gotify, Discord, Mattermost,
 Rocket.Chat, Zulip, Teams, Apprise with `markdown: true`) it cannot form a link or image
-either, or close the code block around the reconstruction: a word joiner goes into `](`,
+either, or close a code block: a word joiner goes into `](`,
 `][`, `]:`, after `<` and between backticks. Redirects are followed only within the target's host (and from `http` to
 `https` there), since the request carries the target's token in its URL, headers or body.
 
@@ -837,15 +879,15 @@ whole private ranges, and a LAN host that brute-forces its way in must still be 
 | Kind | Severity | Sent by default |
 |---|---|---|
 | `scan_alert` – scan detected: short heads-up (source, ban; the full summary on PagerDuty and Opsgenie) | medium; high with `-O`/`-sV`/NSE | yes (`notify.scan_progress`) |
-| `scan_report` – full reconstruction when the scan ends | same | yes |
-| `ssh_login` | low; high for root; critical after a brute force or a scan from the same address | high and critical ones; low ones only if `min_severity` allows (`ssh.notify_logins: false` sends none) |
+| `scan_report` – what the scan did and saw, when it ends | same | yes, unless its source was already banned and it saw no open port |
+| `ssh_login` | low; high for root; critical after a brute force or a scan from the same address, at least high from a watched scanner | high and critical ones; low ones only if `min_severity` allows (`ssh.notify_logins: false` sends none) |
 | `ssh_bruteforce` | high | yes |
-| `ssh_probe` | low; medium if Nmap or part of a scan | only if `min_severity` allows |
+| `ssh_probe` | low; medium if Nmap or part of a scan | stored only (verdicts list them) |
 | `ssh_logout` | info | stored only |
 | `ban` | that of the triggering event | stored only (the trigger's notification says "banned") |
 | `setup_warning` – other software or settings stop NetMore from working | medium | yes, once per new problem |
-| `scan_return` – a scanner came back and tried something (once per watch) | high for SSH attempts, medium otherwise; low for known indexers | yes |
-| `scan_verdict` – what a scanner did after its scan: first after `followup.quiet`, then updates every `followup.interval` | highest of the entries reported; low for indexers that never tried to log in | yes (never held back by `notify.cooldown`) |
+| `scan_return` – a scanner came back and tried something (once per watch) | high for SSH attempts, medium otherwise; low for known indexers | stored only (the verdict tells it) |
+| `scan_verdict` – what a scanner did after its scan: first after `followup.quiet`, then updates every `followup.update_interval` | highest of the entries reported; low for indexers that never tried to log in | yes (never held back by `notify.cooldown`) |
 | `scan_followup` – a scanner's later connections (timeline record) | low | stored only |
 | `ssh_failures` – failed SSH logins from one address (timeline record / roll-up) | low | stored only |
 

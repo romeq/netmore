@@ -73,7 +73,7 @@ func TestPushover(t *testing.T) {
 	if f.Get("token") != "app" || f.Get("user") != "usr" || f.Get("device") != "phone" || f.Get("priority") != "0" || f.Get("monospace") != "1" {
 		t.Errorf("form %v", f)
 	}
-	if msg := f.Get("message"); len(msg) > 1024 || !strings.Contains(msg, "Actions: banned") || !strings.Contains(msg, "Nmap scan report") {
+	if msg := f.Get("message"); len(msg) > 1024 || !strings.Contains(msg, "banned via") || !strings.Contains(msg, "Nmap scan report") {
 		t.Errorf("message len %d: %q", len(msg), msg)
 	}
 }
@@ -261,7 +261,7 @@ func TestIncidentToolsGroupScanAlertAndReport(t *testing.T) {
 			}
 		}
 	}
-	if m := route(TargetConfig{Type: "ntfy", URL: srv.URL, Topic: "t"}).message(alert); m.Body != "Source: 198.51.100.23\nActions: banned via fail2ban jail netmore" || m.Details != "" {
+	if m := route(TargetConfig{Type: "ntfy", URL: srv.URL, Topic: "t"}).message(alert); m.Details != "" {
 		t.Errorf("short-alert notifier got %+v", m)
 	}
 

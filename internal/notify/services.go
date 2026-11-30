@@ -125,6 +125,13 @@ func noMentions(s string) string { return strings.ReplaceAll(s, "@", "@\u2060") 
 // text a target renders as Markdown, outside code blocks.
 var noMarkup = strings.NewReplacer("](", "]\u2060(", "][", "]\u2060[", "]:", "]\u2060:", "<", "<\u2060", "``", "`\u2060`").Replace
 
+// listed turns the bullets of a rendered message into Markdown list items.
+// Apply it after noMarkup.
+func listed(s string) string {
+	s = strings.ReplaceAll("\n"+s, "\n"+subBullet, "\n   * ")
+	return strings.ReplaceAll(s, "\n"+bullet, "\n* ")[1:]
+}
+
 // codeSafe keeps text inside a ``` block from closing it.
 var codeSafe = strings.NewReplacer("``", "`\u2060`").Replace
 
@@ -190,7 +197,7 @@ func (n *Ntfy) Send(ctx context.Context, m Message) error {
 	}
 	title, text := headline(m)
 	if n.Markdown {
-		text = noMarkup(text)
+		text = listed(noMarkup(text))
 	}
 	body := compose(text, m.Details, 4000, fence)
 	h := map[string]string{
@@ -228,7 +235,8 @@ type Webhook struct {
 	client    *http.Client
 }
 
-func (w *Webhook) Name() string { return w.name }
+func (w *Webhook) Name() string  { return w.name }
+func (w *Webhook) keepsDetails() {}
 
 // webhookPayload is the JSON document the webhook and command notifiers
 // deliver: the rendered message plus the full event.
@@ -287,7 +295,7 @@ type Discord struct {
 func (d *Discord) Name() string { return d.name }
 
 func (d *Discord) Send(ctx context.Context, m Message) error {
-	text := compose("**"+noMarkup(m.Title)+"**\n"+noMarkup(m.Body), m.Details, 1990, "```")
+	text := compose("**"+noMarkup(m.Title)+"**\n"+listed(noMarkup(m.Body)), m.Details, 1990, "```")
 	// Messages carry text the scanned or brute-forcing client chose (user
 	// names, requests); "@everyone" in it must not ping the server.
 	payload := map[string]any{"content": text, "allowed_mentions": map[string][]string{"parse": {}}}
@@ -312,7 +320,8 @@ type Telegram struct {
 func (t *Telegram) Name() string { return t.name }
 
 func (t *Telegram) Send(ctx context.Context, m Message) error {
-	head := "<b>" + html.EscapeString(noMentions(m.Title)) + "</b>\n" + html.EscapeString(noMentions(m.Body))
+	head := "<b>" + html.EscapeString(noMentions(m.Title)) + "</b>\n"
+	head += escapeTo(noMentions(m.Body), 4000-len(head))
 	text := head
 	if m.Details != "" {
 		room := 4000 - len(head) - len("\n\n<pre></pre>")
@@ -330,6 +339,17 @@ func (t *Telegram) Send(ctx context.Context, m Message) error {
 		payload["disable_notification"] = true
 	}
 	return postJSON(ctx, t.client, endpoint(t.API, "/bot"+t.Token+"/sendMessage"), payload, nil)
+}
+
+// escapeTo HTML-escapes as much of s as fits in n bytes.
+func escapeTo(s string, n int) string {
+	for {
+		esc := html.EscapeString(s)
+		if len(esc) <= n || len(s) <= 32 {
+			return esc
+		}
+		s = Truncate(s, min(len(s)*n/len(esc), len(s)-1))
+	}
 }
 
 func buildTelegram(c TargetConfig, name string) (Notifier, error) {
@@ -362,7 +382,7 @@ func (g *Gotify) Send(ctx context.Context, m Message) error {
 	}
 	title, text := headline(m)
 	if g.Markdown {
-		title, text = noMarkup(title), noMarkup(text)
+		title, text = noMarkup(title), listed(noMarkup(text))
 	}
 	payload := map[string]any{
 		"message":  compose(text, m.Details, 60000, fence),
