@@ -67,7 +67,8 @@ ssh:
   # alert; it is raised again each time the count doubles.
   bruteforce_threshold: 5
   bruteforce_window: 10m
-  # Notify on every successful login.
+  # Notify on successful logins. Ordinary ones are low severity, so they are
+  # sent only to targets whose min_severity is low or info.
   notify_logins: true
 
 origin:
@@ -85,7 +86,7 @@ notify:
   # info < low < medium < high < critical
   min_severity: medium
   # Same kind of event from the same source is sent at most once per
-  # cooldown (successful SSH logins are always sent).
+  # cooldown (successful SSH logins are exempt).
   cooldown: 10m
   # Send an alert as soon as a scan is detected, before its final report.
   scan_progress: true

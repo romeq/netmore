@@ -57,6 +57,37 @@ func TestLoginAfterScanIsCritical(t *testing.T) {
 	}
 }
 
+func TestLoginSeverity(t *testing.T) {
+	r := newRig(t, filepath.Join(t.TempDir(), "events.jsonl"), fuCfg, nil)
+	r.start()
+	for _, f := range []struct {
+		line  string
+		prior int
+	}{
+		{"Accepted publickey for alice from 203.0.113.1 port 5000 ssh2", 0},
+		{"Accepted publickey for root from 203.0.113.2 port 5000 ssh2", 0},
+		{"Accepted password for alice from 203.0.113.3 port 5000 ssh2", 5},
+	} {
+		login := failure(t, f.line)
+		login.Kind, login.PriorFailures = sshmon.FindLogin, f.prior
+		r.e.SSH(login)
+	}
+	want := map[string]event.Severity{"203.0.113.1": event.Low, "203.0.113.2": event.High, "203.0.113.3": event.Critical}
+	n := 0
+	for _, ev := range r.stop() {
+		if ev.Kind != event.SSHLogin {
+			continue
+		}
+		n++
+		if ev.Severity != want[ev.Source] {
+			t.Errorf("login from %s: %s, want %s", ev.Source, ev.Severity, want[ev.Source])
+		}
+	}
+	if n != len(want) {
+		t.Errorf("%d logins, want %d", n, len(want))
+	}
+}
+
 type fakeBackend struct {
 	name string
 	err  error

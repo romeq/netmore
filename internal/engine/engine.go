@@ -579,7 +579,7 @@ func (e *Engine) handleSSH(ctx context.Context, f sshmon.Finding) {
 	notifyIt := true
 	switch f.Kind {
 	case sshmon.FindLogin:
-		ev.Kind, ev.Severity = event.SSHLogin, event.Medium
+		ev.Kind, ev.Severity = event.SSHLogin, event.Low
 		ev.Title = fmt.Sprintf("SSH login: %s from %s (%s)", en.User, src, en.Method)
 		if en.User == "root" {
 			ev.Severity = event.High

@@ -92,14 +92,15 @@ func ScanEntry(r *scan.Report, sev event.Severity) event.Entry {
 	return event.Entry{Kind: event.EntryScan, ID: r.ID, First: r.Start, Last: r.End, Count: 1, Text: text, Severity: sev}
 }
 
-// LoginEntry is the timeline entry for a successful SSH login.
+// LoginEntry is the timeline entry for a successful SSH login. It is at least
+// medium: a watched scanner that gets in must not rank below its failures.
 func LoginEntry(f sshmon.Finding, sev event.Severity) event.Entry {
 	en := f.Entry
 	text := "login: " + en.User
 	if en.Method != "" {
 		text += " (" + en.Method + ")"
 	}
-	return event.Entry{Kind: event.EntrySSHLogin, First: en.Time, Last: en.Time, Count: 1, Text: text, Severity: sev}
+	return event.Entry{Kind: event.EntrySSHLogin, First: en.Time, Last: en.Time, Count: 1, Text: text, Severity: max(sev, event.Medium)}
 }
 
 // BanEntry is the timeline entry for a ban NetMore issued.
