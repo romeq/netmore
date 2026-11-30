@@ -69,7 +69,7 @@ const (
 	// (found by `netmore doctor` checks while running).
 	SetupWarning Kind = "setup_warning"
 	// ScanReturn: an address that scanned the host came back and tried
-	// something (sent once per watch).
+	// something (stored once per watch).
 	ScanReturn Kind = "scan_return"
 	// ScanVerdict: what a scanner did after its scan, sent once it went
 	// quiet and then at a fixed interval for anything new.
@@ -147,6 +147,26 @@ type Event struct {
 	Scan     *scan.Report    `json:"scan,omitempty"`
 	SSH      *sshmon.Finding `json:"ssh,omitempty"`
 	Followup *Followup       `json:"followup,omitempty"`
+	Ban      *BanOutcome     `json:"ban,omitempty"`
+	Past     []Past          `json:"past,omitempty"`
+	Scanned  *ScanSeen       `json:"scanned,omitempty"`
+}
+
+// Began is when what the event reports started.
+func (e *Event) Began() time.Time {
+	switch {
+	case e.Scan != nil && !e.Scan.Start.IsZero():
+		return e.Scan.Start
+	case e.SSH != nil && !e.SSH.Since.IsZero():
+		return e.SSH.Since
+	case e.Kind == ScanReturn && e.Followup != nil:
+		for _, x := range e.Followup.Entries {
+			if x.Kind != EntryScan && x.Kind != EntryBan {
+				return x.First
+			}
+		}
+	}
+	return e.Time
 }
 
 // Store appends events as JSON lines. It is safe for concurrent use.

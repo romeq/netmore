@@ -80,7 +80,7 @@ func TestNtfy(t *testing.T) {
 		t.Errorf("title: %q", req.Header.Get("Title"))
 	}
 	body := c.body[0]
-	if len(body) > 4096 || !strings.Contains(body, "Actions: banned") || !strings.HasSuffix(body, "\n```") || !strings.Contains(body, "(truncated)") {
+	if len(body) > 4096 || !strings.Contains(body, "banned via") || !strings.HasSuffix(body, "\n```") || !strings.Contains(body, "(truncated)") {
 		t.Errorf("body len=%d tail=%q", len(body), body[max(0, len(body)-60):])
 	}
 }
@@ -287,7 +287,7 @@ func TestDispatcherCompactPerRoute(t *testing.T) {
 	if m := short.sent[0]; m.Body != "banned via fail2ban jail netmore" || m.Details != "" {
 		t.Errorf("compact route got %+v", m)
 	}
-	if m := full.sent[0]; !strings.Contains(m.Body, "Tool: nmap") || m.Details == "" {
+	if m := full.sent[0]; !strings.Contains(m.Body, "Tool: nmap") || m.Details != "" {
 		t.Errorf("full route got %+v", m)
 	}
 }
@@ -326,7 +326,7 @@ func TestDeliverCompactPerRoute(t *testing.T) {
 	if m := short.sent[0]; m.Body != "banned via fail2ban jail netmore" || m.Details != "" {
 		t.Errorf("compact route got %+v", m)
 	}
-	if m := full.sent[0]; !strings.Contains(m.Body, "Tool: nmap") || m.Details == "" {
+	if m := full.sent[0]; !strings.Contains(m.Body, "Tool: nmap") || m.Details != "" {
 		t.Errorf("full route got %+v", m)
 	}
 }

@@ -149,6 +149,9 @@ func firstOf(v ...string) string {
 func (c *Client) Name() string { return "CrowdSec" }
 func (c *Client) Close()       { c.http.CloseIdleConnections() }
 
+// Timed: the decisions NetMore adds carry the ban duration.
+func (c *Client) Timed() bool { return true }
+
 // URL is the LAPI base URL in use.
 func (c *Client) URL() string { return c.base }
 

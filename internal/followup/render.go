@@ -30,10 +30,18 @@ func label(e event.Entry) string {
 	switch e.Kind {
 	case event.EntryScan:
 		return "scan"
-	case event.EntrySSHFailures, event.EntrySSHLogin:
+	case event.EntrySSHFailures, event.EntrySSHLogin, event.EntrySSHProbe:
 		return "ssh"
 	case event.EntryBan:
 		return "ban"
+	}
+	return PortLabel(e)
+}
+
+// PortLabel names the port of a packet-side entry.
+func PortLabel(e event.Entry) string {
+	if e.Port == 0 {
+		return strings.TrimSpace("other ports " + e.Proto)
 	}
 	return fmt.Sprintf("%d/%s", e.Port, e.Proto)
 }
@@ -56,6 +64,8 @@ func Line(e event.Entry) string {
 			s += " (" + topKeys(e.Methods) + ")"
 		}
 		return s
+	case event.EntrySSHProbe:
+		return withSamples(plural(n, "SSH probe"), e.Samples)
 	case event.EntrySSHConn:
 		return withSamples(plural(n, "SSH connection"), e.Samples)
 	case event.EntryData:

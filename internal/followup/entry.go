@@ -22,15 +22,15 @@ const maxSamples = 10
 // own events.
 func Recorded(k event.EntryKind) bool {
 	switch k {
-	case event.EntryScan, event.EntrySSHLogin, event.EntryBan:
+	case event.EntryScan, event.EntrySSHLogin, event.EntrySSHProbe, event.EntryBan:
 		return false
 	}
 	return true
 }
 
 // Countable reports whether entries of kind k are the address's own
-// activity. NetMore's bans are shown but not counted.
-func Countable(k event.EntryKind) bool { return k != event.EntryBan }
+// activity. NetMore's bans and SSH probes are shown but not counted.
+func Countable(k event.EntryKind) bool { return k != event.EntryBan && k != event.EntrySSHProbe }
 
 // Trying reports whether entries of kind k mean the address came back to try
 // something: an SSH login attempt, or traffic a service on this host answered
@@ -89,7 +89,7 @@ func ScanEntry(r *scan.Report, sev event.Severity) event.Entry {
 	if len(open) > 0 {
 		text += "; saw " + strings.Join(open, ", ")
 	}
-	return event.Entry{Kind: event.EntryScan, ID: r.ID, First: r.Start, Last: r.End, Count: 1, Text: text, Severity: sev}
+	return event.Entry{Kind: event.EntryScan, ID: r.ID, First: r.Start, Last: r.End, Count: 1, Text: text, Tool: r.Tool, Severity: sev}
 }
 
 // LoginEntry is the timeline entry for a successful SSH login. It is at least
@@ -118,6 +118,15 @@ func FailureEntry(at time.Time, user, method string, n int) event.Entry {
 	return e
 }
 
+// ProbeEntry is the timeline entry for an SSH probe.
+func ProbeEntry(f sshmon.Finding) event.Entry {
+	what := f.Entry.Detail
+	if what == "" {
+		what = strings.ReplaceAll(string(f.Entry.Type), "_", " ")
+	}
+	return event.Entry{Kind: event.EntrySSHProbe, First: f.Entry.Time, Last: f.Entry.Time, Count: 1, Samples: []string{what}, Severity: event.Low}
+}
+
 // FromEvent returns the timeline entries a stored event stands for.
 func FromEvent(ev *event.Event) []event.Entry {
 	switch ev.Kind {
@@ -128,6 +137,10 @@ func FromEvent(ev *event.Event) []event.Entry {
 	case event.SSHLogin:
 		if ev.SSH != nil {
 			return []event.Entry{LoginEntry(*ev.SSH, ev.Severity)}
+		}
+	case event.SSHProbe:
+		if ev.SSH != nil {
+			return []event.Entry{ProbeEntry(*ev.SSH)}
 		}
 	case event.Ban:
 		text := "banned"
@@ -152,10 +165,15 @@ type batchKey struct {
 	blocked bool
 	id      string
 	seq     int
+	rest    bool
 }
 
+// maxBatch bounds the entries of a Batch: a scanner chooses its ports, and a
+// day can pass between two verdict updates.
+const maxBatch = 256
+
 // Batch aggregates entries per kind and port (scans per scan ID; logins and
-// bans stay separate).
+// bans stay separate). Past maxBatch, further ones of a kind become one.
 type Batch struct {
 	threshold int
 	seq       int
@@ -180,6 +198,10 @@ func (b *Batch) key(e event.Entry) batchKey {
 func (b *Batch) Add(e event.Entry) {
 	k := b.key(e)
 	cur := b.m[k]
+	if cur == nil && len(b.m) >= maxBatch {
+		k = batchKey{kind: e.Kind, proto: e.Proto, blocked: e.Blocked, rest: true}
+		cur, e.Port = b.m[k], 0
+	}
 	if cur == nil {
 		c := e
 		c.Users = copyCounts(e.Users)
@@ -190,7 +212,7 @@ func (b *Batch) Add(e event.Entry) {
 		b.escalate(&c)
 		return
 	}
-	if e.Kind == event.EntryScan {
+	if e.Kind == event.EntryScan && !k.rest {
 		first := cur.First
 		*cur = e
 		if first.Before(cur.First) {

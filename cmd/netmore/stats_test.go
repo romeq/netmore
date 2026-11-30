@@ -44,6 +44,7 @@ func TestShowTimeline(t *testing.T) {
 		failuresEvent(src, st0.Add(time.Minute), "root", 3),
 		{Kind: event.Ban, Time: st0.Add(2 * time.Minute), Source: src, Summary: "Triggered by: SSH brute force\nVia: fail2ban (ssh_bruteforce)"},
 		blockedEvent(src, st0.Add(3*time.Minute)),
+		{Kind: event.SSHProbe, Time: st0.Add(4 * time.Minute), Source: src, SSH: &sshmon.Finding{Entry: sshmon.Entry{Time: st0.Add(4 * time.Minute), Detail: "SSH-1.5-x"}}},
 		scanEvent("192.0.2.1", st0),
 	}
 	var b bytes.Buffer
@@ -55,7 +56,7 @@ func TestShowTimeline(t *testing.T) {
 		t.Fatalf("no verdict:\n%s", out)
 	}
 	last := -1
-	for _, want := range []string{"scan      -sS, 1000 ports", "ssh       3 failures: root×3 (password)", "ban       banned via fail2ban (ssh_bruteforce)", "22/tcp    40 attempts, blocked", "Nmap scan report"} {
+	for _, want := range []string{"scan      -sS, 1000 ports", "ssh       3 failures: root×3 (password)", "ban       banned via fail2ban (ssh_bruteforce)", "22/tcp    40 attempts, blocked", "ssh       1 SSH probe: SSH-1.5-x", "Nmap scan report"} {
 		i := strings.Index(out, want)
 		if i < 0 || i < last {
 			t.Fatalf("%q missing or out of order:\n%s", want, out)

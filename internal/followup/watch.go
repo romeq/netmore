@@ -27,6 +27,9 @@ type Config struct {
 	ScanGap        time.Duration
 	MaxWatched     int
 	BruteThreshold int
+	// StoreEvery: how long new records wait to be stored when no verdict
+	// stores them earlier; 0 leaves them to the verdicts.
+	StoreEvery time.Duration
 }
 
 type ActionKind uint8
@@ -38,7 +41,7 @@ const (
 	ActVerdict
 	// ActExpire: the watch ended; store Records (if any) and stop watching.
 	ActExpire
-	// ActStore: store Records without notifying (clean stop).
+	// ActStore: store Records without notifying.
 	ActStore
 )
 
@@ -77,11 +80,13 @@ type watch struct {
 	actions      int
 	secondAt     time.Time
 	lastActivity time.Time
+	past         []event.Past // what it did, without lastScan; see addPast
 	bannedAt     time.Time
 	returnDue    time.Time
 	returnSent   bool
 	firstSent    bool
 	nextAt       time.Time
+	storeAt      time.Time // when unstored is due; zero while it is empty
 }
 
 // Watcher keeps one watch per address that scanned the host and decides when
@@ -163,9 +168,12 @@ func (w *Watcher) Scan(addr netip.Addr, e event.Entry, origin *event.Origin, ind
 	}
 	// Connections recognised as part of this scan only now are reported as
 	// the scan, not as follow-ups.
-	keep := func(x event.Entry) bool { return !Packet(x.Kind) }
+	keep := func(x event.Entry) bool {
+		return !Packet(x.Kind) && (x.Kind != event.EntrySSHProbe || x.First.After(e.Last))
+	}
 	wt.pending.DropSince(e.First, keep)
 	wt.unstored.DropSince(e.First, keep)
+	wt.dropScanned(e)
 	wt.recount()
 	if !wt.returnSent {
 		wt.returnDue = time.Time{}
@@ -194,6 +202,9 @@ func (w *Watcher) Scan(addr netip.Addr, e event.Entry, origin *event.Origin, ind
 		}
 		wt.activity(e)
 		return false
+	}
+	if prev, ok := pastOfEntry(wt.lastScan); ok {
+		wt.addPast(prev, w.cfg.ScanGap)
 	}
 	wt.lastScan = e
 	wt.pending.Add(e)
@@ -249,6 +260,9 @@ func (w *Watcher) Add(addr netip.Addr, e event.Entry) bool {
 func (w *Watcher) add(wt *watch, e event.Entry, live bool) {
 	if e.Kind == event.EntryNoReply && !wt.bannedAt.IsZero() && !e.First.Before(wt.bannedAt) {
 		e.Blocked = true
+	}
+	if p, ok := pastOfEntry(e); ok {
+		wt.addPast(p, w.cfg.ScanGap)
 	}
 	wt.pending.Add(e)
 	if live && Recorded(e.Kind) {
@@ -318,12 +332,24 @@ func (w *Watcher) Tick(now time.Time) []Action {
 				wt.nextAt = now.Add(w.cfg.Interval)
 			}
 		case !now.Before(wt.nextAt):
-			if wt.pending.Len() > 0 {
+			if wt.news() {
 				out = append(out, w.verdict(wt, now, false))
 			}
 			for !wt.nextAt.After(now) {
 				wt.nextAt = wt.nextAt.Add(w.cfg.Interval)
 			}
+		}
+		switch {
+		case w.cfg.StoreEvery <= 0 || wt.unstored.Len() == 0:
+			wt.storeAt = time.Time{}
+		case wt.storeAt.IsZero():
+			wt.storeAt = now.Add(w.cfg.StoreEvery)
+		case !now.Before(wt.storeAt):
+			a := w.action(wt, ActStore, now)
+			a.Records = wt.unstored.Entries()
+			out = append(out, a)
+			wt.unstored = NewBatch(w.cfg.BruteThreshold)
+			wt.storeAt = time.Time{}
 		}
 		if now.Sub(wt.lastActivity) >= w.cfg.Window {
 			a := w.action(wt, ActExpire, now)
@@ -339,6 +365,16 @@ func (w *Watcher) Tick(now time.Time) []Action {
 		return out[i].Kind < out[j].Kind
 	})
 	return out
+}
+
+// news reports whether the address did something since the last verdict.
+func (wt *watch) news() bool {
+	for _, e := range wt.pending.m {
+		if Countable(e.Kind) {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *Watcher) verdict(wt *watch, now time.Time, first bool) Action {
@@ -423,7 +459,7 @@ func (w *Watcher) Restore(ev *event.Event) {
 	switch ev.Kind {
 	case event.Ban:
 		w.restoreBan(wt, FromEvent(ev))
-	case event.SSHLogin, event.ScanFollowup, event.SSHFailures:
+	case event.SSHLogin, event.SSHProbe, event.ScanFollowup, event.SSHFailures:
 		for _, e := range FromEvent(ev) {
 			// A roll-up of failures from before the scan is not a follow-up.
 			if Recorded(e.Kind) && e.Last.Before(wt.scan.First) {

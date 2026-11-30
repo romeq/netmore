@@ -163,7 +163,7 @@ func TestScannerReturnAndVerdict(t *testing.T) {
 		!strings.HasPrefix(v.Title, "Verdict for 198.51.100.23: came back and tried to log in") {
 		t.Errorf("verdict = %q %+v\n%s", v.Title, v.Followup, v.Details)
 	}
-	if !r.rec.has(event.ScanReturn) || !r.rec.has(event.ScanVerdict) || r.rec.has(event.SSHFailures) {
+	if r.rec.has(event.ScanReturn) || !r.rec.has(event.ScanVerdict) || r.rec.has(event.SSHFailures) {
 		t.Errorf("notified kinds = %v", r.rec.kinds)
 	}
 	if len(r.watched) != 1 || r.watched[0] != fuSrc {

@@ -84,12 +84,20 @@ type Route struct {
 // one incident, whose body is the first event's: they need the full alert.
 type incidentNotifier interface{ foldsIncidents() }
 
+// detailNotifier marks notifiers that also deliver Event.Details, the raw
+// reconstruction or timeline; the message a person reads has its facts.
+type detailNotifier interface{ keepsDetails() }
+
 func (r Route) message(e *event.Event) Message {
 	if r.Compact {
 		return CompactMessageOf(e)
 	}
 	_, incident := r.Notifier.(incidentNotifier)
-	return messageOf(e, !incident)
+	m := messageOf(e, !incident)
+	if _, ok := r.Notifier.(detailNotifier); !ok {
+		m.Details = ""
+	}
+	return m
 }
 
 func (r Route) accepts(e *event.Event) bool {
@@ -396,24 +404,11 @@ func (d *Dispatcher) SendNow(ctx context.Context, e *event.Event) map[string]err
 func MessageOf(e *event.Event) Message { return messageOf(e, true) }
 
 func messageOf(e *event.Event, shortAlert bool) Message {
-	body, details := e.Summary, e.Details
-	if shortAlert && e.Kind == event.ScanAlert {
-		body, details = "Source: "+e.Source, ""
-		if e.Origin != nil {
-			body = "Source: " + e.Origin.String()
-		}
+	m := Message{Title: title(e), Body: longBody(e), Details: e.Details, Severity: e.Severity, Kind: e.Kind, Event: e}
+	if shortAlert && e.Kind == event.ScanAlert && renderable(e) {
+		m.Body, m.Details = shortBody(e), ""
 	}
-	if len(e.Actions) > 0 {
-		body += "\nActions: " + strings.Join(e.Actions, "; ")
-	}
-	return Message{
-		Title:    fmt.Sprintf("[%s] %s", strings.ToUpper(e.Severity.String()), e.Title),
-		Body:     body,
-		Details:  details,
-		Severity: e.Severity,
-		Kind:     e.Kind,
-		Event:    e,
-	}
+	return m
 }
 
 // Truncate shortens s to at most n bytes without splitting a UTF-8 rune.

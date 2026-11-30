@@ -18,6 +18,7 @@ import (
 	"github.com/romeq/netmore/internal/event"
 	"github.com/romeq/netmore/internal/followup"
 	"github.com/romeq/netmore/internal/notify"
+	"github.com/romeq/netmore/internal/scan"
 )
 
 func storePath(fs *flag.FlagSet, cfgPath, override string) (string, error) {
@@ -257,6 +258,35 @@ PORT    STATE SERVICE REASON  VERSION
 80/tcp  open  http    syn-ack nginx 1.24.0 (Ubuntu)
 443/tcp open  https   syn-ack`
 
+// testEvent is a test notification that shows what a scan report looks like.
+func testEvent(host string) *event.Event {
+	now := time.Now()
+	src := netip.MustParseAddr("198.51.100.23")
+	return &event.Event{
+		ID: "test", Time: now, Kind: event.Test, Severity: event.High, Host: host, Source: src.String(),
+		Title:   "NetMore test notification from " + host,
+		Summary: "If you can read this, notifications work.\nThis is what a scan reconstruction looks like:",
+		Details: sampleReport,
+		Origin: &event.Origin{IP: src.String(), ReverseDNS: []string{"scanner.example.net"}, City: "Amsterdam", Country: "Netherlands",
+			ASN: 64500, ASOrg: "Example Hosting", Network: "198.51.100.0/24", Hops: 14},
+		Ban:  &event.BanOutcome{State: event.BanDone, At: now, Backends: []event.BanBackend{{Name: "CrowdSec", Duration: 24 * time.Hour}}},
+		Past: []event.Past{{Kind: event.PastScan, Count: 1, Tools: []string{"nmap"}}, {Kind: event.PastSSHFailure, Count: 3}},
+		Scan: &scan.Report{
+			Final: true, Source: src, Start: now.Add(-18 * time.Second), End: now, Tool: "nmap", Probes: 1070, PortsProbed: 1000,
+			Techniques: []scan.TechniqueSummary{{Name: "TCP SYN scan", Flag: "-sS", Ports: 1000}}, VersionScan: true,
+			Command: "nmap -sS -sV 203.0.113.10",
+			Targets: []scan.TargetReport{{
+				Address: netip.MustParseAddr("203.0.113.10"), HostUp: true, States: map[string]int{"open": 3, "closed": 997},
+				Ports: []scan.PortResult{
+					{Port: 22, Proto: "tcp", State: "open", Service: "ssh", Version: "OpenSSH 9.6p1 Ubuntu-3ubuntu13.5 (protocol 2.0)"},
+					{Port: 80, Proto: "tcp", State: "open", Service: "http", Version: "nginx 1.24.0 (Ubuntu)"},
+					{Port: 443, Proto: "tcp", State: "open", Service: "https"},
+				},
+			}},
+		},
+	}
+}
+
 func cmdTestNotify(args []string) error {
 	fs := flag.NewFlagSet("test-notify", flag.ExitOnError)
 	cfgPath := configFlag(fs)
@@ -273,12 +303,7 @@ func cmdTestNotify(args []string) error {
 		return errors.New("no notification targets configured (notify.targets or NETMORE_NTFY_TOPIC)")
 	}
 	d := notify.NewDispatcher(routes, 0, newLogger(cfg.Log))
-	ev := &event.Event{
-		ID: "test", Time: time.Now(), Kind: event.Test, Severity: event.High, Host: cfg.Hostname,
-		Title:   "NetMore test notification from " + cfg.Hostname,
-		Summary: "If you can read this, notifications work.\nThis is what a scan reconstruction looks like:",
-		Details: sampleReport,
-	}
+	ev := testEvent(cfg.Hostname)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	failed := 0
