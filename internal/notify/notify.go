@@ -249,7 +249,7 @@ func (d *Dispatcher) Submit(e *event.Event) bool {
 	if len(d.routes) == 0 {
 		return false
 	}
-	// Logins are always sent; verdicts are already paced by
+	// Logins are exempt; verdicts are already paced by
 	// followup.interval, which the cooldown would randomly cut into.
 	if d.cooldown > 0 && e.Kind != event.SSHLogin && e.Kind != event.ScanVerdict && e.Source != "" {
 		key := string(e.Kind) + "|" + e.Source

@@ -9,6 +9,7 @@ import (
 
 	"github.com/romeq/netmore/internal/event"
 	"github.com/romeq/netmore/internal/scan"
+	"github.com/romeq/netmore/internal/sshmon"
 )
 
 func TestBatchMerges(t *testing.T) {
@@ -80,6 +81,17 @@ func TestScanEntryText(t *testing.T) {
 	}
 	if want := "-sS -sV, 1000 ports; saw 22/tcp ssh, 80/tcp http"; e.Text != want {
 		t.Errorf("text = %q, want %q", e.Text, want)
+	}
+}
+
+func TestLoginEntrySeverity(t *testing.T) {
+	for sev, want := range map[event.Severity]event.Severity{
+		event.Low: event.Medium, event.High: event.High, event.Critical: event.Critical,
+	} {
+		ev := &event.Event{Kind: event.SSHLogin, Severity: sev, SSH: &sshmon.Finding{Kind: sshmon.FindLogin}}
+		if got := FromEvent(ev); len(got) != 1 || got[0].Severity != want {
+			t.Errorf("%s login: entries %+v, want severity %s", sev, got, want)
+		}
 	}
 }
 

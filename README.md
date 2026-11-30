@@ -144,9 +144,10 @@ still attributed to the address sshd logged after it. Control characters and
 bidirectional overrides in user names and client messages are replaced with `?`. It
 reports:
 
-- `ssh_login` – every accepted login (user, method, key fingerprint). Escalated to
-  *critical* when it follows ≥ threshold failures from the same address ("possible
-  successful brute force") or comes from an address that scanned the host in the last 24 h.
+- `ssh_login` – every accepted login (user, method, key fingerprint). *Low*, so by default
+  stored but not sent; *high* for root. Escalated to *critical* when it follows ≥ threshold
+  failures from the same address ("possible successful brute force") or comes from an address
+  that scanned the host in the last 24 h.
 - `ssh_bruteforce` – failures from one source reach `bruteforce_threshold` within
   `bruteforce_window`; raised again each time the count doubles. Key-only servers are
   covered: invalid-user connections that close without a password attempt count too.
@@ -725,14 +726,14 @@ The most important settings:
 | Key | Default | Meaning |
 |---|---|---|
 | `interfaces` | first up non-loopback | capture interfaces (`any` on Linux for all) |
-| `allowlist` | – | trusted sources: never reported as scanners, never banned, notified only about logins and critical events |
+| `allowlist` | – | trusted sources: never reported as scanners, never banned, notified only about logins and critical events, subject to `min_severity` |
 | `ipv6_prefix` | 64 | IPv6 sources in one prefix this long count as one source and are banned together; 128 keeps each address apart |
 | `capture.bpf` | `ip or ip6` | kernel filter; exclude trusted bulk traffic on busy hosts |
 | `detection.min_ports` | 10 | distinct ports before plain connections count as a scan |
 | `detection.session_idle` | 90s | silence that ends a scan and sends the full report |
 | `ssh.source` | auto | `auto` (existing files, else journald), `file`, `journald` |
 | `notify.min_severity` | medium | lower-severity events are stored, not sent |
-| `notify.cooldown` | 10m | one notification per (kind, source) per cooldown; logins always sent |
+| `notify.cooldown` | 10m | one notification per (kind, source) per cooldown; logins are exempt |
 | `notify.scan_progress` | true | send a short alert when a scan starts; the report then arrives silently on targets that delivered it |
 | `notify.compact` | false | title and one line per notification, no reconstruction; `compact` on a target overrides it |
 | `ban.on`, `ban.min_severity` | `scan_report`, `ssh_bruteforce`, medium | which events ban their source (`scan_return` bans when a scanner comes back) |
@@ -825,11 +826,11 @@ either, or close the code block around the reconstruction: a word joiner goes in
 `][`, `]:`, after `<` and between backticks. Redirects are followed only within the target's host (and from `http` to
 `https` there), since the request carries the target's token in its URL, headers or body.
 
-For an address in `allowlist`, only `ssh_login` and critical events are sent. Its other
-SSH events are still stored with the action `not notified: in allowlist`, so `stats` and
-`show` list them; its scans are not recorded. The netmore jail's `ignoreip` and CrowdSec
-parser whitelists do not affect notifications: stock configs exempt whole private ranges,
-and a LAN host that brute-forces its way in must still be reported.
+For an address in `allowlist`, only `ssh_login` and critical events are sent, subject to
+`min_severity`. Its other SSH events are still stored with the action `not notified: in
+allowlist`, so `stats` and `show` list them; its scans are not recorded. The netmore jail's
+`ignoreip` and CrowdSec parser whitelists do not affect notifications: stock configs exempt
+whole private ranges, and a LAN host that brute-forces its way in must still be reported.
 
 ### Events and severities
 
@@ -837,7 +838,7 @@ and a LAN host that brute-forces its way in must still be reported.
 |---|---|---|
 | `scan_alert` – scan detected: short heads-up (source, ban; the full summary on PagerDuty and Opsgenie) | medium; high with `-O`/`-sV`/NSE | yes (`notify.scan_progress`) |
 | `scan_report` – full reconstruction when the scan ends | same | yes |
-| `ssh_login` | medium; high for root; critical after a brute force or a scan from the same address | yes (`ssh.notify_logins`) |
+| `ssh_login` | low; high for root; critical after a brute force or a scan from the same address | high and critical ones; low ones only if `min_severity` allows (`ssh.notify_logins: false` sends none) |
 | `ssh_bruteforce` | high | yes |
 | `ssh_probe` | low; medium if Nmap or part of a scan | only if `min_severity` allows |
 | `ssh_logout` | info | stored only |
