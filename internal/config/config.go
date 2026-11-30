@@ -44,15 +44,19 @@ type Config struct {
 // latest activity, alerts once when it comes back to try something, and
 // sends verdict notifications: the first once it has 2 or more entries and
 // has been quiet for Quiet (at the latest MaxWait after its second entry),
-// then every Interval when there is something new.
+// then every UpdateInterval when there is something new. New records are
+// stored every Interval, whether or not they are sent.
 type Followup struct {
-	Enabled    bool             `yaml:"enabled"`
-	Window     time.Duration    `yaml:"window"`
-	Quiet      time.Duration    `yaml:"quiet"`
-	Interval   time.Duration    `yaml:"interval"`
-	MaxWait    time.Duration    `yaml:"max_wait"`
-	MaxWatched int              `yaml:"max_watched"`
-	Indexers   FollowupIndexers `yaml:"indexers"`
+	Enabled  bool          `yaml:"enabled"`
+	Window   time.Duration `yaml:"window"`
+	Quiet    time.Duration `yaml:"quiet"`
+	Interval time.Duration `yaml:"interval"`
+	// UpdateInterval is its own key because installed configs carry
+	// interval: 10m, which used to set it.
+	UpdateInterval time.Duration    `yaml:"update_interval"`
+	MaxWait        time.Duration    `yaml:"max_wait"`
+	MaxWatched     int              `yaml:"max_watched"`
+	Indexers       FollowupIndexers `yaml:"indexers"`
 }
 
 // FollowupIndexers adds to the built-in list of known internet indexers.
@@ -167,12 +171,13 @@ func Default() *Config {
 		},
 		Origin: Origin{ReverseDNS: true},
 		Followup: Followup{
-			Enabled:    true,
-			Window:     168 * time.Hour,
-			Quiet:      10 * time.Minute,
-			Interval:   10 * time.Minute,
-			MaxWait:    time.Hour,
-			MaxWatched: 50000,
+			Enabled:        true,
+			Window:         168 * time.Hour,
+			Quiet:          10 * time.Minute,
+			Interval:       10 * time.Minute,
+			UpdateInterval: 24 * time.Hour,
+			MaxWait:        time.Hour,
+			MaxWatched:     50000,
 		},
 		IPv6Prefix: 64,
 		Store:      Store{Path: "/var/lib/netmore/events.jsonl"},
@@ -305,7 +310,7 @@ func (c *Config) Validate() error {
 		for _, d := range []struct {
 			key string
 			v   time.Duration
-		}{{"followup.quiet", f.Quiet}, {"followup.interval", f.Interval}, {"followup.max_wait", f.MaxWait}} {
+		}{{"followup.quiet", f.Quiet}, {"followup.interval", f.Interval}, {"followup.update_interval", f.UpdateInterval}, {"followup.max_wait", f.MaxWait}} {
 			if d.v <= 0 {
 				errs = append(errs, fmt.Errorf("%s must be greater than 0", d.key))
 			}

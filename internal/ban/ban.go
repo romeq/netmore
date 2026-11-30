@@ -46,8 +46,14 @@ type Result struct {
 	// Net is the network the backend was asked to ban along with the
 	// address; it banned it unless Err wraps ErrAddressOnly.
 	Net netip.Prefix
-	Err error
+	// Duration is how long the backend was told to ban, or 0 when it decides
+	// that itself.
+	Duration time.Duration
+	Err      error
 }
+
+// timed marks backends that ban for Request.Duration.
+type timed interface{ Timed() bool }
 
 // NetBanned reports whether the backend banned r.Net as well.
 func (r Result) NetBanned() bool { return r.Net.IsValid() && r.Err == nil }
@@ -104,7 +110,11 @@ func (m *Manager) Ban(ctx context.Context, ip netip.Addr, net netip.Prefix, kind
 		if err != nil && !errors.Is(err, ErrIgnored) && !errors.Is(err, ErrAddressOnly) {
 			failed++
 		}
-		results = append(results, Result{Backend: b.Name(), Net: net, Err: err})
+		res := Result{Backend: b.Name(), Net: net, Err: err}
+		if t, ok := b.(timed); ok && t.Timed() {
+			res.Duration = req.Duration
+		}
+		results = append(results, res)
 	}
 	if failed == len(m.backends) && failed > 0 {
 		m.mu.Lock()

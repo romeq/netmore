@@ -90,7 +90,7 @@ notify:
   cooldown: 10m
   # Send an alert as soon as a scan is detected, before its final report.
   scan_progress: true
-  # Title plus one line of facts; no reconstruction. A target can set its own compact.
+  # Title plus a few lines of facts. A target can set its own compact.
   compact: false
   targets:
     # ntfy is the default type; url defaults to https://ntfy.sh.
@@ -236,8 +236,10 @@ followup:
   # Silence after which an address with 2 or more entries gets its first
   # verdict notification.
   quiet: 10m
-  # After the first verdict notification, how often new entries are sent
-  # (only when there are any).
+  # After the first verdict notification, how often a verdict update sends
+  # new entries (only when there are any).
+  update_interval: 24h
+  # How often new entries are stored, for netmore show.
   interval: 10m
   # First verdict notification at the latest this long after the second
   # entry, even if the address never goes quiet.

@@ -36,6 +36,16 @@ func (c *Command) Name() string { return "ban command " + c.argv[0] }
 
 func (c *Command) Close() {}
 
+// Timed reports whether the command is told the ban duration.
+func (c *Command) Timed() bool {
+	for _, a := range c.argv {
+		if strings.Contains(a, "{duration}") || strings.Contains(a, "{seconds}") {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Command) Args(r Request) []string {
 	family := "ipv4"
 	if r.IP.Unmap().Is6() {

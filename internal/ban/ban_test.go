@@ -139,3 +139,25 @@ func TestCommandNetPlaceholder(t *testing.T) {
 		t.Errorf("args %q", got)
 	}
 }
+
+type timedFake struct{ fake }
+
+func (t *timedFake) Timed() bool { return true }
+
+// Only a backend that applies the requested duration may report one.
+func TestResultDuration(t *testing.T) {
+	m := NewManager(time.Hour, 6*time.Hour, &timedFake{fake{name: "crowdsec"}}, &fake{name: "fail2ban"})
+	res, _ := m.Ban(context.Background(), netip.MustParseAddr("198.51.100.7"), netip.Prefix{}, "scan_report", "scan")
+	if res[0].Duration != 6*time.Hour || res[1].Duration != 0 {
+		t.Errorf("durations %v, %v", res[0].Duration, res[1].Duration)
+	}
+	for argv, want := range map[string]bool{"{seconds}": true, "{duration}": true, "{ip}": false} {
+		c, err := NewCommand([]string{"ban", argv}, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Timed() != want {
+			t.Errorf("%s: Timed() = %v", argv, c.Timed())
+		}
+	}
+}

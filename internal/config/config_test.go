@@ -261,7 +261,7 @@ func TestDockerImageConfig(t *testing.T) {
 }
 
 func TestFollowupDefaults(t *testing.T) {
-	want := Followup{Enabled: true, Window: 168 * time.Hour, Quiet: 10 * time.Minute, Interval: 10 * time.Minute, MaxWait: time.Hour, MaxWatched: 50000}
+	want := Followup{Enabled: true, Window: 168 * time.Hour, Quiet: 10 * time.Minute, Interval: 10 * time.Minute, UpdateInterval: 24 * time.Hour, MaxWait: time.Hour, MaxWatched: 50000}
 	if got := Default().Followup; !reflect.DeepEqual(got, want) {
 		t.Errorf("followup defaults = %+v, want %+v", got, want)
 	}
@@ -274,6 +274,7 @@ func TestFollowupValidation(t *testing.T) {
 	}{
 		{"followup.quiet", func(f *Followup) { f.Quiet = 0 }},
 		{"followup.interval", func(f *Followup) { f.Interval = 0 }},
+		{"followup.update_interval", func(f *Followup) { f.UpdateInterval = 0 }},
 		{"followup.max_wait", func(f *Followup) { f.MaxWait = 0 }},
 		{"followup.window", func(f *Followup) { f.Window = 5 * time.Minute }},
 		{"followup.max_watched", func(f *Followup) { f.MaxWatched = 0 }},

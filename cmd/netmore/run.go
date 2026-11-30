@@ -323,7 +323,7 @@ func cmdRun(args []string) error {
 	watchCh := make(chan watchCmd, 4096)
 	if cfg.Followup.Enabled {
 		watcher = followup.NewWatcher(followup.Config{
-			Window: cfg.Followup.Window, Quiet: cfg.Followup.Quiet, Interval: cfg.Followup.Interval, MaxWait: cfg.Followup.MaxWait,
+			Window: cfg.Followup.Window, Quiet: cfg.Followup.Quiet, Interval: cfg.Followup.UpdateInterval, StoreEvery: cfg.Followup.Interval, MaxWait: cfg.Followup.MaxWait,
 			ReturnDelay: 5 * time.Second, ScanGap: cfg.Detection.SessionIdle,
 			MaxWatched: cfg.Followup.MaxWatched, BruteThreshold: cfg.SSH.BruteforceThreshold,
 		})

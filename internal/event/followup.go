@@ -10,6 +10,9 @@ const (
 	EntryScan        EntryKind = "scan"
 	EntrySSHFailures EntryKind = "ssh_failures"
 	EntrySSHLogin    EntryKind = "ssh_login"
+	// EntrySSHProbe: a connection sshd logged that never got to a login. Shown
+	// on the timeline but not counted: the packets show the connection.
+	EntrySSHProbe EntryKind = "ssh_probe"
 	// EntrySSHConn: an SSH connection seen in packets (this host answered
 	// with an SSH banner); whether a login was attempted comes from the log.
 	EntrySSHConn EntryKind = "ssh_connection"
@@ -43,6 +46,7 @@ type Entry struct {
 	Users    map[string]int `json:"users,omitempty"`
 	Methods  map[string]int `json:"methods,omitempty"`
 	Text     string         `json:"text,omitempty"`
+	Tool     string         `json:"tool,omitempty"` // of a scan
 	Severity Severity       `json:"severity"`
 	Blocked  bool           `json:"blocked,omitempty"`
 }
