@@ -73,6 +73,10 @@ type history struct {
 	bannedAt  time.Time
 	bannedIP  netip.Addr
 	seen      time.Time
+	// lastBan and netBan, the latest one that covered a network, are only
+	// reported; whether to ban again is decided by bannedAt.
+	lastBan *issued
+	netBan  *issued
 	// banning is the source's ban that has not finished yet.
 	banning *pendingBan
 }
@@ -339,6 +343,9 @@ func (e *Engine) handleScan(ctx context.Context, r *scan.Report) {
 	}
 	e.watchScan(ctx, r, ev, &o)
 	ev.Origin = &o
+	if e.opt.Followup != nil {
+		ev.Past = e.opt.Followup.PastBeforeScan(r.Source)
+	}
 	ev.Summary = "Source: " + o.String() + "\n" + ev.Summary
 	e.banThenPublish(ev, r.Source, h, r.Handshake, r.Final || e.opt.ScanProgress)
 }
@@ -411,7 +418,19 @@ func (e *Engine) notBanned(ip netip.Addr, verified bool) string {
 // banThenPublish bans ev's source when the config says so and publishes ev
 // once the ban finished, or after banWait with the ban still pending.
 func (e *Engine) banThenPublish(ev *event.Event, ip netip.Addr, h *history, verified, notifyIt bool) {
-	if !ip.IsValid() || !e.wantsBan(ev) {
+	if !ip.IsValid() {
+		e.publish(ev, notifyIt)
+		return
+	}
+	began := ev.Began()
+	prior := h.prior(ip, began)
+	ev.Ban = standing(prior, began, "")
+	// A scan that saw open ports is sent: the ban does not block.
+	if notifyIt && ev.Scan != nil && ev.Scan.Count("open") == 0 && prior != nil && !prior.During && prior.InForce(began) {
+		notifyIt = false
+		ev.Actions = append(ev.Actions, "not notified: already banned before this scan")
+	}
+	if !e.wantsBan(ev) {
 		e.publish(ev, notifyIt)
 		return
 	}
@@ -419,18 +438,24 @@ func (e *Engine) banThenPublish(ev *event.Event, ip netip.Addr, h *history, veri
 	switch {
 	case why != "":
 		ev.Actions = append(ev.Actions, "not banned: "+why)
+		ev.Ban = standing(prior, began, why)
 	case h.banning != nil && h.banning.ip == ip:
 		ev.Actions = append(ev.Actions, "ban pending")
+		ev.Ban = &event.BanOutcome{State: event.BanPending, Prior: prior}
 	case !h.bannedAt.IsZero() && time.Since(h.bannedAt) < time.Hour && h.bannedIP == ip:
 		ev.Actions = append(ev.Actions, "already banned "+h.bannedAt.Format("15:04:05"))
 	case e.pending >= maxPendingBans:
 		ev.Actions = append(ev.Actions, "not banned: too many bans pending")
+		ev.Ban = standing(prior, began, "too many bans pending")
 		e.opt.Log.Warn("ban queue full", "ip", ip)
 	default:
+		out := &event.BanOutcome{State: event.BanPending, Prior: prior}
+		ev.Ban = out
 		b := &pendingBan{ip: ip, h: h, ev: ev, notify: notifyIt, deadline: time.Now().Add(banWait)}
 		if net := e.opt.Group.Of(ip); netgroup.Wide(net) {
 			if why := e.opt.NetExempt(net); why != "" {
 				ev.Actions = append(ev.Actions, "not banning "+net.String()+": "+why)
+				out.NetReason = net.String() + ": " + why
 			} else {
 				b.net = net
 			}
@@ -468,6 +493,9 @@ func (e *Engine) banned(b *pendingBan, results []ban.Result, skipped bool) {
 		e.waiting = slices.Delete(e.waiting, i, i+1)
 	}
 	ev, ip, h := b.ev, b.ip, b.h
+	// ev may be with the notifiers already; only a new outcome is written.
+	out := &event.BanOutcome{Prior: ev.Ban.Prior, NetReason: ev.Ban.NetReason}
+	out.State, out.Backends = outcomeOf(results)
 	var acts, done []string
 	var net netip.Prefix
 	for _, r := range results {
@@ -489,6 +517,8 @@ func (e *Engine) banned(b *pendingBan, results []ban.Result, skipped bool) {
 	}
 	if !skipped && len(done) > 0 {
 		h.bannedAt, h.bannedIP = time.Now(), ip
+		out.At = h.bannedAt
+		h.remember(h.bannedAt, ip, out.Backends)
 		via := strings.Join(done, ", ")
 		what := ip.String()
 		if net.IsValid() {
@@ -505,13 +535,17 @@ func (e *Engine) banned(b *pendingBan, results []ban.Result, skipped bool) {
 			ID: e.id("ban"), Time: time.Now(), Kind: event.Ban, Severity: ev.Severity, Host: e.opt.Hostname,
 			Source: ip.String(), Title: "Banned " + what,
 			Summary: "Triggered by: " + ev.Title + "\nVia: " + via + " (" + string(ev.Kind) + ")", Origin: ev.Origin,
+			Ban: out,
 		}, false)
 	}
 	if b.published {
 		return
 	}
-	if !skipped {
+	if skipped {
+		ev.Ban = standing(h.prior(ip, ev.Began()), ev.Began(), "")
+	} else {
 		ev.Actions = append(ev.Actions, acts...)
+		ev.Ban = out
 	}
 	e.publish(ev, b.notify)
 }
@@ -575,6 +609,14 @@ func (e *Engine) handleSSH(ctx context.Context, f sshmon.Finding) {
 		h = &history{}
 	}
 	ev := &event.Event{Time: en.Time, Host: e.opt.Hostname, Source: src, SSH: &f}
+	if ip.IsValid() && f.Kind != sshmon.FindLogout {
+		if e.opt.Followup != nil {
+			ev.Past = e.opt.Followup.Past(ip, ev.Began())
+		}
+		if !h.scanAt.IsZero() && time.Since(h.scanAt) < 24*time.Hour {
+			ev.Scanned = &event.ScanSeen{At: h.scanAt, Source: h.scanSrc.String()}
+		}
+	}
 	var b strings.Builder
 	notifyIt := true
 	switch f.Kind {
@@ -602,6 +644,10 @@ func (e *Engine) handleSSH(ctx context.Context, f sshmon.Finding) {
 			ev.Severity = event.Critical
 			fmt.Fprintf(&b, "%s scanned the host at %s: %s\n", scannedFrom(h, ip), h.scanAt.Format("2006-01-02 15:04"), h.scanTitle)
 		}
+		if e.opt.Followup != nil && ip.IsValid() && e.opt.Followup.Watched(ip) {
+			// It scanned the host longer ago; its return is not notified.
+			ev.Severity = max(ev.Severity, event.High)
+		}
 		notifyIt = e.opt.NotifyLogins
 		if e.opt.Followup != nil && ip.IsValid() {
 			e.opt.Followup.Add(ip, followup.LoginEntry(f, ev.Severity))
@@ -621,6 +667,10 @@ func (e *Engine) handleSSH(ctx context.Context, f sshmon.Finding) {
 		}
 	case sshmon.FindProbe:
 		ev.Kind, ev.Severity = event.SSHProbe, event.Low
+		notifyIt = false
+		if e.opt.Followup != nil && ip.IsValid() {
+			e.opt.Followup.Add(ip, followup.ProbeEntry(f))
+		}
 		ev.Title = fmt.Sprintf("SSH probe from %s: %s", src, strings.ReplaceAll(string(en.Type), "_", " "))
 		if en.Detail != "" {
 			fmt.Fprintf(&b, "Detail: %s\n", en.Detail)
@@ -649,6 +699,9 @@ func (e *Engine) handleSSH(ctx context.Context, f sshmon.Finding) {
 	}
 	ev.Summary += strings.TrimRight(b.String(), "\n")
 	if f.Kind == sshmon.FindLogin {
+		if ip.IsValid() {
+			ev.Ban = standing(h.prior(ip, ev.Began()), ev.Began(), "")
+		}
 		e.publish(ev, notifyIt)
 		return
 	}

@@ -183,6 +183,9 @@ func sinceScan(entries []event.Entry) []event.Entry {
 	return out
 }
 
+// returnAlert stores that a scanner came back, and bans it if ban.on says so.
+// It is not notified: the verdict tells it, and brute force and logins have
+// their own events.
 func (e *Engine) returnAlert(ctx context.Context, a followup.Action) {
 	ev := &event.Event{
 		Time: a.At, Kind: event.ScanReturn, Severity: a.Severity, Host: e.opt.Hostname, Source: a.Addr.String(),
@@ -192,7 +195,7 @@ func (e *Engine) returnAlert(ctx context.Context, a followup.Action) {
 		Origin:   a.Origin,
 		Followup: &event.Followup{What: a.What, Verdict: a.Line, Indexer: a.Indexer, ScanAt: a.ScanAt, Scan: scanOf(a), Entries: a.Report},
 	}
-	e.banThenPublish(ev, a.Addr, e.history(a.Addr), proven(a.Report), true)
+	e.banThenPublish(ev, a.Addr, e.history(a.Addr), proven(a.Report), false)
 }
 
 // proven reports whether entries include a connection that completed a TCP
@@ -213,6 +216,7 @@ func (e *Engine) verdict(a followup.Action) {
 		title = fmt.Sprintf("Verdict update for %s: %s (+%d new)", a.Addr, a.Line, len(a.Report))
 	}
 	e.publish(&event.Event{
+		Ban:  standing(e.history(a.Addr).prior(a.Addr, a.At), a.At, ""),
 		Time: a.At, Kind: event.ScanVerdict, Severity: a.Severity, Host: e.opt.Hostname, Source: a.Addr.String(),
 		Title:    title,
 		Summary:  "Source: " + originLine(a) + "\nVerdict: " + a.Line + "\n" + strings.TrimSuffix(scanLine(a), "\n"),
@@ -289,15 +293,20 @@ func (e *Engine) publishFailures(at time.Time, ip netip.Addr, x event.Entry, o *
 	}, false)
 }
 
-// Restore rebuilds the follow-up watches from the store (call before Run)
-// and returns the watched addresses, for the packet tracker.
+// Restore rebuilds the follow-up watches and the bans issued from the store
+// (call before Run) and returns the watched addresses, for the packet tracker.
 func (e *Engine) Restore(path string, since time.Time) ([]netip.Addr, error) {
+	err := event.ReadAllRotated(path, since, func(ev *event.Event) {
+		e.restoreBan(ev)
+		if e.opt.Followup != nil {
+			e.opt.Followup.Restore(ev)
+		}
+	})
+	if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
 	if e.opt.Followup == nil {
-		return nil, nil
+		return nil, err
 	}
-	err := event.ReadAllRotated(path, since, e.opt.Followup.Restore)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return e.opt.Followup.Addresses(), err
-	}
-	return e.opt.Followup.Addresses(), nil
+	return e.opt.Followup.Addresses(), err
 }
