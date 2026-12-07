@@ -62,17 +62,7 @@ func ParseDump(out []byte) map[string]*DumpJail {
 		}
 		return j
 	}
-	sc := bufio.NewScanner(bytes.NewReader(out))
-	sc.Buffer(make([]byte, 64<<10), 4<<20)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if !strings.HasPrefix(line, "[") {
-			continue
-		}
-		v, err := parsePyList(line)
-		if err != nil || len(v) < 3 {
-			continue
-		}
+	eachDumpCommand(out, func(v []any) {
 		cmd, jail := str(v[0]), str(v[1])
 		switch {
 		case cmd == "add":
@@ -104,7 +94,7 @@ func ParseDump(out []byte) map[string]*DumpJail {
 				}
 			}
 		}
-	}
+	})
 	// Global settings ('set', 'loglevel', ...) create no jails: only names
 	// that were added count.
 	for n, j := range jails {
@@ -113,4 +103,32 @@ func ParseDump(out []byte) map[string]*DumpJail {
 		}
 	}
 	return jails
+}
+
+// DumpGlobals returns fail2ban's server settings from the same stream
+// (['set', 'dbpurgeage', '1d']) as text, by name.
+func DumpGlobals(out []byte) map[string]string {
+	g := map[string]string{}
+	eachDumpCommand(out, func(v []any) {
+		if str(v[0]) == "set" && len(v) == 3 {
+			g[str(v[1])] = str(v[2])
+		}
+	})
+	return g
+}
+
+// eachDumpCommand calls fn with every command of at least three elements in
+// a `fail2ban-client -d` dump.
+func eachDumpCommand(out []byte, fn func(v []any)) {
+	sc := bufio.NewScanner(bytes.NewReader(out))
+	sc.Buffer(make([]byte, 64<<10), 4<<20)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if !strings.HasPrefix(line, "[") {
+			continue
+		}
+		if v, err := parsePyList(line); err == nil && len(v) >= 3 {
+			fn(v)
+		}
+	}
 }

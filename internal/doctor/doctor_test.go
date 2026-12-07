@@ -346,6 +346,108 @@ func TestFail2banChecks(t *testing.T) {
 	}
 }
 
+func TestBanLengthChecks(t *testing.T) {
+	bantime := func(v string) func(f *fixture) {
+		return func(f *fixture) {
+			f.cmd("fail2ban-client -d", strings.Replace(f.testdata("f2b-dump-debian.txt"), "['set', 'netmore', 'bantime', '1d']", "['set', 'netmore', 'bantime', "+v+"]", 1), nil)
+		}
+	}
+	version := func(v string) func(f *fixture) {
+		return func(f *fixture) {
+			f.cmd("fail2ban-client --version", "Fail2Ban v"+v+"\n\nCopyright (c) 2004-2008 Cyril Jaquier, 2008- Fail2Ban Contributors\n", nil)
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		setup    []func(f *fixture)
+		want     []string
+		level    Level  // of the fail2ban.* finding in want
+		has      string // in its message or fix
+		probesV  bool   // fail2ban-client --version is run
+		duration time.Duration
+	}{
+		// config.Default's 24h and the shipped 1d.
+		{name: "stock install"},
+		{name: "ban.duration set to the jail's bantime", duration: 24 * time.Hour},
+		{name: "ban.duration differs", duration: 8765 * time.Hour,
+			want: []string{"fail2ban.ban-duration"}, level: Warn, has: "bantime = 365d 5h"},
+		{name: "jail bans for good", duration: 48 * time.Hour, setup: []func(*fixture){bantime("-1")},
+			want: []string{"fail2ban.ban-duration"}, level: Warn, has: "for good", probesV: true},
+		{name: "bantime.increment", duration: 8765 * time.Hour, setup: []func(*fixture){func(f *fixture) {
+			f.cmd("fail2ban-client -d", strings.Replace(f.testdata("f2b-dump-debian.txt"), "['set', 'netmore', 'bantime', '1d']", "['set', 'netmore', 'bantime', '1d']\n['set', 'netmore', 'bantime.increment', True]", 1), nil)
+		}}, want: []string{"fail2ban.ban-duration"}, level: Warn, has: "repeat offenders"},
+		// The README says to change bantime in netmore.local; ban.duration
+		// at its default was never meant for fail2ban.
+		{name: "bantime raised, ban.duration left alone", setup: []func(*fixture){bantime("'1w'")}, probesV: true},
+		{name: "plus a command that takes the duration", duration: 8765 * time.Hour, setup: []func(*fixture){func(f *fixture) {
+			f.cfg.Ban.Command = []string{"csf", "-td", "{net}", "{seconds}"}
+			f.exe("csf")
+		}}, want: []string{"fail2ban.ban-duration"}, level: Info, has: "applies to ban.command but not to fail2ban"},
+		{name: "plus a command that does not", duration: 8765 * time.Hour, setup: []func(*fixture){func(f *fixture) {
+			f.cfg.Ban.Command = []string{"ipset", "add", "netmore", "{net}"}
+			f.exe("ipset")
+		}}, want: []string{"fail2ban.ban-duration"}, level: Warn, has: "does not apply to fail2ban"},
+		{name: "plus CrowdSec, ban.duration at its default", setup: []func(*fixture){bantime("'1w'"), func(f *fixture) {
+			f.cfg.CrowdSec = crowdsecCfg("")
+		}}, want: []string{"crowdsec.login", "fail2ban.ban-duration"}, level: Info, has: "ban.duration (24h) applies to CrowdSec", probesV: true},
+		{name: "bantime longer than dbpurgeage, fail2ban 0.10", setup: []func(*fixture){bantime("'365d'"), version("0.10.2")},
+			want: []string{"fail2ban.dbpurgeage"}, level: Warn, has: "[Definition]\ndbpurgeage = 365d", probesV: true},
+		{name: "bantime longer than dbpurgeage, fail2ban 1.0", setup: []func(*fixture){bantime("'365d'"), version("1.0.2")}, probesV: true},
+		{name: "permanent bans, fail2ban 0.10", setup: []func(*fixture){bantime("-1"), version("0.10.2")},
+			want: []string{"fail2ban.dbpurgeage"}, level: Warn, has: "dbpurgeage = 3650d", probesV: true},
+		{name: "dbpurgeage raised to the bantime", setup: []func(*fixture){version("0.10.2"), func(f *fixture) {
+			d := strings.Replace(f.testdata("f2b-dump-debian.txt"), "['set', 'netmore', 'bantime', '1d']", "['set', 'netmore', 'bantime', '365d']", 1)
+			f.cmd("fail2ban-client -d", strings.Replace(d, "['set', 'dbpurgeage', '1d']", "['set', 'dbpurgeage', '365d']", 1), nil)
+		}}},
+		{name: "fail2ban version unknown", setup: []func(*fixture){bantime("'365d'")}, probesV: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := f2bHost(t)
+			if tc.duration != 0 {
+				f.cfg.Ban.Duration = tc.duration
+			}
+			for _, s := range tc.setup {
+				s(f)
+			}
+			fs := f.run()
+			expect(t, fs, tc.want...)
+			for _, id := range tc.want {
+				x := find(fs, id)
+				if x == nil || x.Area != "fail2ban" {
+					continue
+				}
+				if x.Level != tc.level {
+					t.Errorf("%s is %s, want %s", id, x.Level, tc.level)
+				}
+				if !strings.Contains(x.Message+"\n"+x.Fix, tc.has) {
+					t.Errorf("%q not in %q / %q", tc.has, x.Message, x.Fix)
+				}
+			}
+			if probed := slices.Contains(f.ran, "fail2ban-client --version"); probed != tc.probesV {
+				t.Errorf("fail2ban-client --version run: %v, want %v", probed, tc.probesV)
+			}
+		})
+	}
+}
+
+func TestF2bTime(t *testing.T) {
+	for d, want := range map[time.Duration]string{24 * time.Hour: "1d", 8765 * time.Hour: "365d 5h", 90 * time.Minute: "1h 30m", 45 * time.Second: "45s", 0: "0", -time.Second: "-1"} {
+		if got := f2bTime(d); got != want {
+			t.Errorf("f2bTime(%v) = %q, want %q", d, got, want)
+		}
+		if d > 0 {
+			if back, ok := f2bDuration(f2bTime(d)); !ok || back != d {
+				t.Errorf("f2bDuration(%q) = %v %v", f2bTime(d), back, ok)
+			}
+		}
+	}
+	for d, want := range map[time.Duration]string{8765 * time.Hour: "8765h", 90 * time.Minute: "1h30m", 10 * time.Minute: "10m", 30 * time.Second: "30s", time.Hour + 30*time.Second: "1h0m30s"} {
+		if got := goDuration(d); got != want {
+			t.Errorf("goDuration(%v) = %q, want %q", d, got, want)
+		}
+	}
+}
+
 func TestF2bDuration(t *testing.T) {
 	for in, want := range map[string]time.Duration{"600": 10 * time.Minute, "10m": 10 * time.Minute, "1d 2h": 26 * time.Hour, "-1": -time.Second, "1w": 7 * 24 * time.Hour} {
 		if got, ok := f2bDuration(in); !ok || got != want {

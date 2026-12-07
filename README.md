@@ -495,6 +495,21 @@ Put your changes in `/etc/fail2ban/jail.d/netmore.local`, which NetMore never to
 an older `netmore.local` installed by NetMore is removed if unchanged, otherwise it is
 kept and now acts as your overrides.
 
+The jail's `bantime` decides how long fail2ban bans; `ban.duration` applies only to
+CrowdSec and `ban.command`, and fail2ban never sees it. To ban for a year:
+
+```ini
+# /etc/fail2ban/jail.d/netmore.local
+[netmore]
+bantime = 365d
+```
+
+then `sudo fail2ban-client reload netmore`. `netmore doctor` warns when `ban.duration` is
+set but fail2ban is the backend that ignores it. fail2ban 0.11 and later restore unexpired
+bans after a restart whatever `dbpurgeage` says; 0.10 deletes bans older than
+`dbpurgeage` (1d) from its database and forgets them on restart, so there also set
+`dbpurgeage` under `[Definition]` in `/etc/fail2ban/fail2ban.local` (the doctor checks).
+
 On Docker, rootful Podman and Kubernetes hosts a ban in `INPUT` (or nftables' `input`
 hook, UFW, firewalld) does not stop traffic forwarded to published ports and NodePorts.
 `netmore doctor` detects this and prints the override, e.g. for nftables:
@@ -751,7 +766,7 @@ must fail twice in a row first. What it checks:
 
 | Software | Checks |
 |---|---|
-| fail2ban | installed and running; the netmore jail exists (or which file disables it); its log file exists (fail2ban will not start without it); `maxretry`, `logpath` and `backend` that ignore NetMore's ban log; actions that only notify; a ban action whose tool (iptables, nft) or service (UFW, firewalld) is missing; the socket hidden from the sandbox; a short `bantime`. `fail2ban-client -d` shows the effective jail, the INI files show who set what |
+| fail2ban | installed and running; the netmore jail exists (or which file disables it); its log file exists (fail2ban will not start without it); `maxretry`, `logpath` and `backend` that ignore NetMore's ban log; actions that only notify; a ban action whose tool (iptables, nft) or service (UFW, firewalld) is missing; the socket hidden from the sandbox; a short `bantime`; a `ban.duration` that fail2ban ignores (the jail's `bantime` decides; INFO when CrowdSec or `ban.command` still uses it); on fail2ban 0.10 and older, a `bantime` longer than `dbpurgeage`, which a restart forgets. `fail2ban-client -d` shows the effective jail, the INI files show who set what |
 | UFW, firewalld, nftables, iptables, CSF, Shorewall | bans on a firewall that is off; `nftables.service` with `flush ruleset`, firewalld's iptables backend, CSF, Shorewall and saved iptables rules that wipe fail2ban's rules on reload; UFW's outgoing policy when alerts cannot get out |
 | Docker, Podman, Kubernetes (kube-proxy iptables/IPVS, Cilium, Calico, k3s, RKE2, microk8s) | bans that do not reach forwarded traffic; XDP programs in front of packet capture; capture interfaces off the default route (`docker0`, `cni0`, `kube-ipvs0` are never picked automatically) |
 | CrowdSec | the LAPI login; a bouncer that actually pulls decisions; the firewall bouncer's `iptables_chains`/`nftables_hooks` on forwarding hosts (`*.yaml.local` included); reuse of the agent's credentials |

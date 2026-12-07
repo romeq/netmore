@@ -42,10 +42,17 @@ func TestParseDump(t *testing.T) {
 	if a.Name != "nftables" || a.Params["chain_hook"] != "input" || a.Params["type"] != "allports" || a.Params["blocktype"] != "reject" {
 		t.Errorf("action %+v", a)
 	}
+	g := DumpGlobals(b)
+	if g["dbpurgeage"] != "1d" || g["dbmaxmatches"] != "10" || g["loglevel"] != "INFO" || g["netmore"] != "" {
+		t.Errorf("globals %v", g)
+	}
 	b, _ = os.ReadFile("../doctor/testdata/f2b-dump-ufw.txt")
 	j = ParseDump(b)["netmore"]
 	if !reflect.DeepEqual(j.IgnoreIP, []string{"127.0.0.1/8", "::1", "10.0.0.0/8"}) || j.Opt("maxretry") != "3" || j.Actions[0].Name != "ufw" {
 		t.Errorf("ufw jail %+v", j)
+	}
+	if g := DumpGlobals(b); len(g) != 0 {
+		t.Errorf("ufw dump has no globals, got %v", g)
 	}
 }
 
