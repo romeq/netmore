@@ -55,6 +55,10 @@ JAIL = $(FAIL2BAN)/jail.d/netmore.conf $(FAIL2BAN)/jail.d/netmore.local
 # make install-web enables and (re)starts the frontend; make upgrade sets
 # this empty, so a socket the admin disabled stays disabled.
 WEB_START = $(HOST) web-start
+# Only make install-web writes this, and make upgrade reinstalls the
+# frontend only where it exists: nothing else installs it, not even a
+# netmore-web binary that is already in BINDIR.
+WEB_MARK = $(DATADIR)/web-installed
 
 .PHONY: build build-web test install install-docs install-unprivileged install-fail2ban install-web upgrade uninstall uninstall-fail2ban uninstall-web dist docker clean
 
@@ -133,8 +137,10 @@ install-fail2ban:
 # The optional web frontend: a read-only view of the event store on
 # 127.0.0.1:9180, started by systemd socket activation as a throwaway user
 # that can read the store and nothing else (contrib/systemd/netmore-web.*).
-# The password is generated into $(SYSCONFDIR)/netmore/web-password. make
-# upgrade keeps it at NetMore's version; make uninstall-web removes it.
+# The password is generated into $(SYSCONFDIR)/netmore/web-password. No
+# other target installs it: make install leaves it out, and make upgrade
+# keeps it at NetMore's version only once this has run ($(WEB_MARK));
+# make uninstall-web removes it.
 install-web: build-web
 	install -d -m 0755 $(DESTDIR)$(BINDIR)
 	install -m 0755 netmore-web $(DESTDIR)$(BINDIR)/netmore-web
@@ -142,6 +148,8 @@ install-web: build-web
 	$(CONFFILE) install contrib/systemd/netmore-web.tmpfiles $(TMPFILESDIR)/netmore-web.conf
 	$(CONFFILE) install contrib/systemd/netmore-web.service $(SYSTEMDDIR)/netmore-web.service
 	$(CONFFILE) install contrib/systemd/netmore-web.socket $(SYSTEMDDIR)/netmore-web.socket
+	install -d -m 0755 $(DESTDIR)$(DATADIR)
+	echo "make install-web installed netmore-web; make upgrade reinstalls it while this file exists" >$(DESTDIR)$(WEB_MARK)
 	$(HOST) reload
 	$(HOST) web-setup
 	$(WEB_START)
@@ -175,7 +183,7 @@ uninstall: uninstall-web
 # to the event store goes (with setfacl, from the acl package).
 uninstall-web:
 	$(HOST) web-stop
-	rm -f $(DESTDIR)$(BINDIR)/netmore-web
+	rm -f $(DESTDIR)$(BINDIR)/netmore-web $(DESTDIR)$(WEB_MARK)
 	$(CONFFILE) remove contrib/systemd/netmore-web.socket $(SYSTEMDDIR)/netmore-web.socket
 	$(CONFFILE) remove contrib/systemd/netmore-web.service $(SYSTEMDDIR)/netmore-web.service
 	$(CONFFILE) remove contrib/systemd/netmore-web.tmpfiles $(TMPFILESDIR)/netmore-web.conf

@@ -99,6 +99,9 @@ done
 config=$sysconfdir/netmore/netmore.yaml
 envfile=$sysconfdir/netmore/netmore.env
 installed_file=$datadir/installed-commit
+# Written by make install-web alone: a netmore-web binary in $bindir does
+# not mean the frontend was installed, and upgrades never install it.
+web_mark=$datadir/web-installed
 
 [ -w "$bindir" ] || die "cannot write to $bindir: run it with sudo"
 
@@ -264,7 +267,7 @@ targets() {
 	if [ -e "$sysconfdir/systemd/system/netmore.service.d/unprivileged.conf" ]; then
 		has_target install-unprivileged && t="$t install-unprivileged"
 	fi
-	if [ -e "$bindir/netmore-web" ]; then
+	if [ -e "$web_mark" ]; then
 		has_target install-web && t="$t install-web"
 	fi
 	echo "$t"
@@ -279,7 +282,7 @@ install_checkout() {
 # A running frontend switches to the version just installed. It only shows
 # the events, so a frontend that fails is reported, not rolled back.
 restart_web() {
-	[ -e "$bindir/netmore-web" ] && systemd || return 0
+	[ -e "$web_mark" ] && systemd || return 0
 	systemctl try-restart netmore-web.service ||
 		say "netmore-web did not restart: see journalctl -u netmore-web"
 }

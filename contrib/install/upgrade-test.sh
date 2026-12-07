@@ -214,7 +214,8 @@ up main
 check "check-config sees netmore.env" [ "$rc" = 0 ]
 check "needs-env: installed" installed_is "$H"
 
-# The web frontend: once installed, reinstalled and restarted with NetMore.
+# The web frontend: installed by make install-web only, then reinstalled
+# and restarted with NetMore.
 cat >>Makefile <<'EOF'
 install-web: build
 	echo "install-web $$(git rev-parse HEAD) start=$(WEB_START)" >>$(LOG)
@@ -224,7 +225,14 @@ up
 check "web target: upgrade succeeds" [ "$rc" = 0 ]
 check "no netmore-web: install-web left out" not grep -q '^install-web' "$t/install.log"
 check "no netmore-web: not restarted" not grep -q netmore-web "$t/systemctl.log"
+# A binary that make install-web did not put there.
 touch "$root/bin/netmore-web"
+W=$(c ok web-binary-only)
+up
+check "netmore-web binary alone: upgrade succeeds" [ "$rc" = 0 ]
+check "netmore-web binary alone: install-web left out" not grep -q '^install-web' "$t/install.log"
+check "netmore-web binary alone: not restarted" not grep -q netmore-web "$t/systemctl.log"
+touch "$root/share/web-installed"
 W=$(c ok web-installed)
 up
 check "netmore-web: upgrade succeeds" [ "$rc" = 0 ]
@@ -237,7 +245,7 @@ up
 check "a frontend that does not restart does not fail the upgrade" [ "$rc" = 0 ]
 check "web fails: NetMore's new version stays" installed_is "$W"
 check "web fails: reported" out_has "netmore-web did not restart"
-rm -f "$t/web-fails" "$root/bin/netmore-web"
+rm -f "$t/web-fails" "$root/bin/netmore-web" "$root/share/web-installed"
 H=$W
 
 # Root writes the state through whatever is at its path.
