@@ -184,7 +184,6 @@ func Default() *Config {
 		Notify:     Notify{MinSeverity: "medium", Cooldown: 10 * time.Minute, ScanProgress: true},
 		Ban:        Ban{RequireHandshake: true, Duration: 24 * time.Hour, CommandTimeout: 15 * time.Second},
 		Fail2ban:   Fail2ban{Config: jail.Config{Mode: "client", Jail: "netmore", Client: "fail2ban-client", LogPath: "/var/log/netmore/bans.log"}},
-		CrowdSec:   crowdsec.Config{URL: "http://127.0.0.1:8080"},
 		Doctor:     Doctor{Enabled: true, Interval: time.Hour, Notify: true},
 		Log:        Log{Level: "info", Format: "text"},
 	}
