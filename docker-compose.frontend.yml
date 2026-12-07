@@ -1,0 +1,64 @@
+# Optional web frontend: a read-only view of NetMore's events, next to the
+# netmore service of compose.yaml.
+#
+#   echo "NETMORE_WEB_PASSWORD=$(openssl rand -base64 24)" > netmore-web.env
+#   chmod 600 netmore-web.env
+#   docker compose -f compose.yaml -f docker-compose.frontend.yml up -d
+#
+# (Or put COMPOSE_FILE=compose.yaml:docker-compose.frontend.yml in .env and
+# use plain `docker compose`.) Open http://127.0.0.1:9180 on the host, or
+# from your own machine through an SSH tunnel:
+#
+#   ssh -N -L 9180:127.0.0.1:9180 your-server
+#
+# and log in with any user name and that password.
+#
+# It reads the event store and nothing else: no capabilities, no host
+# network, a read-only file system and data volume, and an image with only
+# the netmore-web binary in it. It serves plain HTTP on the host's loopback
+# address. To reach it from elsewhere, keep it there and put a TLS reverse
+# proxy (Caddy, nginx, Traefik) in front of it, or bind it to a VPN address
+# with NETMORE_WEB_ADDR (e.g. 100.64.0.7:9180 for Tailscale). Never 0.0.0.0:
+# Docker publishes ports past UFW and firewalld, and the password would cross
+# the network in the clear.
+services:
+  netmore-web:
+    build:
+      context: .
+      target: web
+      args:
+        VERSION: ${NETMORE_VERSION:-dev}
+    image: netmore-web:${NETMORE_VERSION:-latest}
+    container_name: netmore-web
+    restart: unless-stopped
+    depends_on: [netmore]
+    command: ["-listen", ":9180"]
+    # Any unprivileged user, in group 0 to read the store: netmore writes it
+    # as root (directory 0750, events.jsonl 0640).
+    user: "65532:0"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    mem_limit: 256m
+    pids_limit: 64
+    cpus: 1
+    environment:
+      GOMEMLIMIT: 200MiB
+    # NETMORE_WEB_PASSWORD only: netmore.env stays with netmore, so its
+    # tokens never reach this container.
+    env_file:
+      - path: netmore-web.env
+        required: true
+    ports:
+      - "${NETMORE_WEB_ADDR:-127.0.0.1:9180}:9180"
+    volumes:
+      - type: volume
+        source: data
+        target: /var/lib/netmore
+        read_only: true
+      # Show times in the host's time zone.
+      - type: bind
+        source: /etc/localtime
+        target: /etc/localtime
+        read_only: true
+        bind: {create_host_path: false}

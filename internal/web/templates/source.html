@@ -1,0 +1,37 @@
+{{define "content" -}}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Events</a><span class="sep" aria-hidden="true">/</span><span>{{.Addr}}</span></nav>
+<header class="source-head">
+<h1 class="addr-title">{{.Addr}}</h1>
+{{if .Where}}<p class="meta">{{.Where}}</p>{{end}}
+<p class="verdict verdict-{{.VerdictClass}}"><span class="verdict-label">Verdict</span> {{.Verdict}}</p>
+</header>
+<section class="stats" aria-label="Summary">{{range .Stats}}<div class="stat"><span class="stat-label">{{.Label}}</span><span class="stat-value">{{.Value}}</span></div>{{end}}</section>
+<div class="layout">
+<div class="main-col">
+{{if .Timeline -}}
+<section class="panel">
+<h2>Timeline</h2>
+{{if .TimelineCut}}<p class="muted">{{.TimelineCut}} older entries not shown.</p>{{end}}
+<ol class="timeline">
+{{range .Timeline}}<li class="sev-{{.Severity}}"><time datetime="{{.When.ISO}}" title="{{.When.Full}}">{{.When.Text}}</time><span class="tl-label">{{.Label}}</span><span class="tl-text">{{.Text}}</span></li>
+{{end -}}
+</ol>
+</section>
+{{- end}}
+{{with .Recon -}}
+<section class="panel">
+<div class="panel-head"><h2>Latest scan, as the scanner saw it</h2>{{if .Link}}<a class="more" href="{{.Link}}">Open the report</a>{{end}}</div>
+<p class="muted">{{.Title}} · <time datetime="{{.When.ISO}}" title="{{.When.Full}}">{{.When.Rel}}</time></p>
+<pre class="code">{{.Text}}</pre>
+</section>
+{{- end}}
+<section aria-label="Events">
+<div class="panel-head"><h2>Events</h2><span class="muted">{{if lt .Shown .Total}}newest {{.Shown}} of {{.Total}}{{else}}{{.Total}}{{end}}</span></div>
+{{template "events" .List}}
+</section>
+</div>
+<aside class="side-col">
+{{if .Origin}}<section class="panel"><h2>Origin</h2>{{template "facts" .Origin}}</section>{{end}}
+</aside>
+</div>
+{{- end}}

@@ -641,6 +641,42 @@ On SELinux hosts the compose file disables labelling for the container
 (`label=disable`) rather than relabelling `/var/log`, whose labels other services depend
 on.
 
+#### Web frontend
+
+[`docker-compose.frontend.yml`](docker-compose.frontend.yml) adds an optional, read-only
+web view of the event store: counts, an activity chart and the busiest sources for a time
+window, the events grouped by day with filters by kind and severity, each event with its
+reconstruction, and each source's verdict, timeline and latest scan – what
+`netmore stats` and `netmore show` print. It works on a phone and follows the system's
+dark mode. It needs a password:
+
+```bash
+echo "NETMORE_WEB_PASSWORD=$(openssl rand -base64 24)" > netmore-web.env && chmod 600 netmore-web.env
+```
+
+```bash
+docker compose -f compose.yaml -f docker-compose.frontend.yml up -d
+```
+
+It listens on the host's `127.0.0.1:9180` only. From your own machine, tunnel to it and
+open http://127.0.0.1:9180 (any user name, the password from `netmore-web.env`):
+
+```bash
+ssh -N -L 9180:127.0.0.1:9180 your-server
+```
+
+`netmore-web` is a separate static binary in an image with nothing else in it. It runs
+unprivileged, with no capabilities, on a bridge network, and reads the data volume
+read-only: it cannot change anything, and its pages carry no JavaScript. It speaks plain
+HTTP, so to reach it without a tunnel keep it on loopback behind a TLS reverse proxy, or
+set `NETMORE_WEB_ADDR` (in `.env` or the shell) to a VPN address such as
+`100.64.0.7:9180` – never `0.0.0.0`, since Docker publishes ports past UFW and firewalld.
+[SECURITY.md](SECURITY.md#web-frontend) lists how it is hardened.
+
+Without Docker, `CGO_ENABLED=0 go build ./cmd/netmore-web` builds it; run it as a user
+that can read `/var/lib/netmore` but not write it, with `-store`, `-listen` and
+`-password-file` (`netmore-web -h`).
+
 ### Podman
 
 [`contrib/podman/netmore.container`](contrib/podman/netmore.container) is a Quadlet unit
@@ -972,6 +1008,7 @@ and NetMore's report showed the same, delivered to a local ntfy server.
 
 ```
 cmd/netmore         CLI: run, analyze, stats, show, test-notify, check-config, doctor
+cmd/netmore-web     read-only web view of the event store (docker-compose.frontend.yml)
 internal/packet     decoded packet model
 internal/capture    libpcap live capture, pure-Go pcap/pcapng reader, decoder
 internal/scan       probe classification, nmap signatures, sessions, report and rendering
@@ -987,6 +1024,7 @@ internal/notify     dispatcher and notifiers (ntfy, chat, push, incident tools, 
 internal/jail       fail2ban backend and `fail2ban-client -d` parser
 internal/origin     reverse DNS and MaxMind GeoIP/ASN lookup
 internal/event      event model and JSONL store
+internal/web        netmore-web's server, pages and their hardening
 internal/config     YAML config with defaults and validation
 internal/sdnotify   systemd readiness, status and watchdog notifications
 contrib/            fail2ban jail, filter and action; systemd unit, drop-in, tmpfiles, sysusers;

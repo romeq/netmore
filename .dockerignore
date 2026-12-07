@@ -6,3 +6,5 @@ netmore.env
 .env
 *.pcap
 !internal/scan/testdata/*.pcap
+netmore-web
+netmore-web.env

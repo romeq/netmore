@@ -1,0 +1,50 @@
+{{define "base" -}}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<title>{{.Title}} · NetMore</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+<div class="wrap top-inner">
+<a class="brand" href="/"><span class="mark" aria-hidden="true"></span>NetMore</a>
+<nav class="top-nav" aria-label="Main"><a href="/"{{if eq .Nav "events"}} aria-current="page"{{end}}>Events</a></nav>
+<span class="top-note">Read-only</span>
+</div>
+</header>
+<main id="main" class="wrap">
+{{template "content" .}}
+</main>
+<footer class="wrap foot">Times in {{.Zone}}{{if .Version}} · netmore-web {{.Version}}{{end}}</footer>
+</body>
+</html>
+{{end}}
+
+{{define "events" -}}
+{{range .Days -}}
+<section class="day">
+<h3 class="day-head">{{.Day}}</h3>
+<ol class="feed{{if not $.WithSource}} no-source{{end}}">
+{{range .Rows -}}
+<li class="item sev-{{.Severity}}">
+<time class="when" datetime="{{.When.ISO}}" title="{{.When.Full}}">{{.When.Text}} <span class="rel">{{.When.Rel}}</span></time>
+<span class="sev">{{.Severity}}</span>
+<span class="kind">{{.Kind}}</span>
+{{if $.WithSource}}<span class="src">{{if .SourceLink}}<a class="addr" href="{{.SourceLink}}">{{.Source}}</a>{{else}}<span class="addr">{{.Source}}</span>{{end}}{{if .Where}} <span class="where">{{.Where}}</span>{{end}}</span>{{end}}
+<span class="title">{{if .Link}}<a href="{{.Link}}">{{.Title}}</a>{{else}}{{.Title}}{{end}}</span>
+</li>
+{{end -}}
+</ol>
+</section>
+{{end -}}
+{{- end}}
+
+{{define "facts" -}}
+<dl class="facts">{{range .}}<dt>{{.Label}}</dt><dd{{if .Mono}} class="mono"{{end}}>{{.Value}}</dd>{{end}}</dl>
+{{- end}}
