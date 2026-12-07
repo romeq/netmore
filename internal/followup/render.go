@@ -14,19 +14,19 @@ import (
 // Timeline renders entries oldest first, one line each:
 // "MM-DD HH:MM:SS  <label padded to 8>  <text>".
 func Timeline(entries []event.Entry, loc *time.Location) string {
-	es := slices.Clone(entries)
-	sortEntries(es)
+	es := Sorted(entries)
 	if loc == nil {
 		loc = time.Local
 	}
 	lines := make([]string, 0, len(es))
 	for _, e := range es {
-		lines = append(lines, fmt.Sprintf("%s  %-8s  %s", e.First.In(loc).Format("01-02 15:04:05"), label(e), Line(e)))
+		lines = append(lines, fmt.Sprintf("%s  %-8s  %s", e.First.In(loc).Format("01-02 15:04:05"), Label(e), Line(e)))
 	}
 	return strings.Join(lines, "\n")
 }
 
-func label(e event.Entry) string {
+// Label is the short label of a timeline entry: scan, ssh, ban or its port.
+func Label(e event.Entry) string {
 	switch e.Kind {
 	case event.EntryScan:
 		return "scan"
@@ -36,6 +36,13 @@ func label(e event.Entry) string {
 		return "ban"
 	}
 	return PortLabel(e)
+}
+
+// Sorted returns entries oldest first, in the order Timeline prints them.
+func Sorted(entries []event.Entry) []event.Entry {
+	es := slices.Clone(entries)
+	sortEntries(es)
+	return es
 }
 
 // PortLabel names the port of a packet-side entry.

@@ -51,3 +51,16 @@ func TestOriginStringIndexer(t *testing.T) {
 		t.Errorf("String() = %q", got)
 	}
 }
+
+func TestSafeText(t *testing.T) {
+	for in, want := range map[string]string{
+		"SSH login: deploy from 203.0.113.7\n\tdetails": "SSH login: deploy from 203.0.113.7\n\tdetails",
+		"a\x1b]2;owned\x07b":                            "a?]2;owned?b",
+		"x\u202eexe.txt\xff":                            "x?exe.txt?",
+		"Zürich":                                        "Zürich",
+	} {
+		if got := SafeText(in); got != want {
+			t.Errorf("SafeText(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
