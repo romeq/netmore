@@ -180,7 +180,14 @@ ban:
   require_handshake: true
   # Don't re-issue a ban for the same address within this interval.
   recheck: 10m
-  # Ban length for CrowdSec and the command; fail2ban uses its jail's bantime.
+  # Ban length for CrowdSec, and for the command through {duration} or
+  # {seconds}. fail2ban ignores it: the netmore jail's bantime decides (1d as
+  # shipped). To ban longer with fail2ban, add to
+  # /etc/fail2ban/jail.d/netmore.local
+  #   [netmore]
+  #   bantime = 365d
+  # then: sudo fail2ban-client reload netmore. `netmore doctor` warns when
+  # this is set and fail2ban is the backend that ignores it.
   duration: 24h
   # Run a program for every ban (no shell). Placeholders: {ip}, {net} (an
   # IPv6 source's network, else the address), {family} (ipv4/ipv6), {kind},

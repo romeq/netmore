@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/romeq/netmore/internal/ban"
+	"github.com/romeq/netmore/internal/config"
 	"github.com/romeq/netmore/internal/jail"
 )
 
@@ -203,10 +205,135 @@ func (d *doctor) checkFail2ban(ctx context.Context) {
 		}
 	}
 	d.checkF2bActions(j)
-	if bt, ok := f2bDuration(j.Opt("bantime")); ok && bt > 0 && bt < time.Hour {
+	bt, ok := f2bDuration(j.Opt("bantime"))
+	if !ok {
+		return
+	}
+	if bt > 0 && bt < time.Hour {
 		d.info("fail2ban.bantime-short", fmt.Sprintf("The %s jail bans for %s only; NetMore re-bans a source at most once an hour, so a returning scanner gets through in between.", cfg.Jail, bt),
 			fmt.Sprintf("Raise bantime in %s/jail.d/%s.local, or enable bantime.increment.", f2bDir, cfg.Jail))
 	}
+	d.checkBanDuration(j, bt)
+	d.checkPurgeAge(ctx, client, out, j, bt)
+}
+
+// checkBanDuration points out ban.duration settings fail2ban never sees: the
+// jail's bantime decides how long its bans last. With fail2ban as the only
+// backend, a ban.duration left at its default says nothing about what the
+// admin wants, and a changed bantime is how the README says to set it.
+func (d *doctor) checkBanDuration(j *jail.DumpJail, bt time.Duration) {
+	def := config.Default().Ban.Duration
+	want := d.cfg.Ban.Duration
+	if want <= 0 {
+		want = def // ban.NewManager does the same
+	}
+	if want == bt {
+		return
+	}
+	var others []string
+	if d.cfg.CrowdSec.Enabled {
+		others = append(others, "CrowdSec")
+	}
+	if ban.UsesDuration(d.cfg.Ban.Command) {
+		others = append(others, "ban.command")
+	}
+	if len(others) == 0 && want == def {
+		return
+	}
+	bans := "for " + f2bTime(bt)
+	if bt < 0 {
+		bans = "for good (bantime = -1)"
+	}
+	if isTrue(j.Opt("bantime.increment")) {
+		bans += " at first (bantime.increment bans repeat offenders longer)"
+	}
+	set := fmt.Sprintf("add to %s/jail.d/%s.local:\n[%s]\nbantime = %s\nthen: sudo fail2ban-client reload %s", f2bDir, j.Name, j.Name, f2bTime(want), j.Name)
+	if len(others) > 0 {
+		d.info("fail2ban.ban-duration", fmt.Sprintf("ban.duration (%s) applies to %s but not to fail2ban: the %s jail bans %s, so the same source is blocked for different lengths.", goDuration(want), strings.Join(others, " and "), j.Name, bans),
+			fmt.Sprintf("To ban for %s in fail2ban too, %s\nOr set ban.duration to the jail's bantime.", goDuration(want), set))
+		return
+	}
+	d.warn("fail2ban.ban-duration", fmt.Sprintf("ban.duration is %s, but it does not apply to fail2ban: the %s jail's bantime decides, and it bans %s.", goDuration(want), j.Name, bans),
+		fmt.Sprintf("To ban for %s, %s\nfail2ban never reads ban.duration: remove it from netmore.yaml, or keep it equal to bantime.", goDuration(want), set))
+}
+
+var reF2bVersion = regexp.MustCompile(`(\d+)\.(\d+)`)
+
+// checkPurgeAge warns when fail2ban forgets bans on restart because they
+// outlast dbpurgeage. Up to 0.10, fail2ban restores bans from its bans table,
+// which purge() empties by the time each ban began, expired or not. 0.11
+// added the bips table it restores from, and purges a ban there only long
+// after it expired. The version is asked only when the bantime is longer.
+func (d *doctor) checkPurgeAge(ctx context.Context, client string, dump []byte, j *jail.DumpJail, bt time.Duration) {
+	g := jail.DumpGlobals(dump)
+	switch strings.ToLower(g["dbfile"]) {
+	case "none", ":memory:": // nothing survives a restart anyway
+		return
+	}
+	purge := 24 * time.Hour // fail2ban's default
+	if v, ok := g["dbpurgeage"]; ok {
+		p, ok := f2bDuration(v)
+		if !ok {
+			return
+		}
+		purge = p
+	}
+	if purge <= 0 || bt == 0 || (bt > 0 && bt <= purge) {
+		return
+	}
+	out, err := d.env.run(ctx, client, "--version")
+	if err != nil {
+		return
+	}
+	m := reF2bVersion.FindStringSubmatch(string(out))
+	if m == nil {
+		return
+	}
+	major, _ := strconv.Atoi(m[1])
+	minor, _ := strconv.Atoi(m[2])
+	if major > 0 || minor > 10 {
+		return
+	}
+	bans, keep := "for "+f2bTime(bt), f2bTime(bt)
+	if bt < 0 {
+		bans, keep = "for good (bantime = -1)", "3650d"
+	}
+	d.warn("fail2ban.dbpurgeage", fmt.Sprintf("The %s jail bans %s, longer than fail2ban's dbpurgeage (%s). fail2ban %s.%s deletes bans older than dbpurgeage from its database, expired or not, and restores bans from there when it starts: a restart lifts them early.", j.Name, bans, f2bTime(purge), m[1], m[2]),
+		fmt.Sprintf("Add to %s/fail2ban.local:\n[Definition]\ndbpurgeage = %s\nthen: sudo fail2ban-client reload (a restart would lift the bans already purged)\nfail2ban 0.11 and later keep unexpired bans whatever dbpurgeage says.", f2bDir, keep))
+}
+
+// f2bTime writes d the way fail2ban's time options take it: "1d", "365d 5h".
+func f2bTime(d time.Duration) string {
+	if d < 0 {
+		return "-1"
+	}
+	var parts []string
+	for _, u := range []struct {
+		name string
+		d    time.Duration
+	}{{"d", 24 * time.Hour}, {"h", time.Hour}, {"m", time.Minute}, {"s", time.Second}} {
+		if n := d / u.d; n > 0 {
+			parts = append(parts, strconv.FormatInt(int64(n), 10)+u.name)
+			d -= n * u.d
+		}
+	}
+	if len(parts) == 0 {
+		return "0"
+	}
+	return strings.Join(parts, " ")
+}
+
+// goDuration writes d as netmore.yaml takes it, without zero minutes and
+// seconds: "8765h", "1h30m".
+func goDuration(d time.Duration) string {
+	s := d.String()
+	if strings.HasSuffix(s, "m0s") {
+		s = strings.TrimSuffix(s, "0s")
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+	return s
 }
 
 // checkUnprivilegedClient warns when NetMore runs as a user other than root
