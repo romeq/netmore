@@ -7,7 +7,8 @@
 #   sudo systemctl daemon-reload && sudo systemctl start netmore
 #
 # Run it rootful: it watches the host's traffic and logs. Settings are the
-# NETMORE_* variables described in the README's Docker section.
+# NETMORE_* variables described on the wiki's Docker page:
+# https://github.com/romeq/netmore/wiki/Docker#settings
 [Unit]
 Description=NetMore scan reconstruction and SSH monitoring (container)
 Documentation=file:/usr/local/share/doc/netmore/README.md
