@@ -115,7 +115,7 @@ printf 'v1\n' >"$root/etc/y.conf"
 run install x.conf /etc/y.conf
 check "without git history an existing file is kept" grep -qx v1 "$root/etc/y.conf"
 
-for step in reload relink add-user stop doctor check-fail2ban; do
+for step in reload relink add-user stop doctor check-fail2ban web-setup web-start web-stop web-unacl; do
 	check "host.sh $step does nothing while staging" sh "$here/host.sh" "$step"
 done
 

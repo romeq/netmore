@@ -31,7 +31,7 @@ endif
 UNITDIR  = $(SYSCONFDIR)/systemd/system
 FAIL2BAN = $(SYSCONFDIR)/fail2ban
 DOCS     = logging kubernetes podman
-export DESTDIR BINDIR DOCDIR DATADIR SYSCONFDIR SYSUSERSDIR
+export DESTDIR BINDIR DOCDIR DATADIR SYSCONFDIR SYSUSERSDIR TMPFILESDIR
 # The layout as make arguments. make upgrade, and the netmore-upgrade that
 # make install leaves, install new versions with the same layout.
 LAYOUT = PREFIX=$(PREFIX) BINDIR=$(BINDIR) DOCDIR=$(DOCDIR) DATADIR=$(DATADIR) SYSCONFDIR=$(SYSCONFDIR) \
@@ -46,16 +46,24 @@ HOST = sh contrib/install/host.sh
 
 # netmore doctor runs after the last install target on the command line only:
 # after an earlier one it would report what a later one is about to install.
-LAST_INSTALL = $(lastword $(filter install install-unprivileged install-fail2ban,$(MAKECMDGOALS)))
+LAST_INSTALL = $(lastword $(filter install install-unprivileged install-fail2ban install-web,$(MAKECMDGOALS)))
 DOCTOR       = $(if $(filter $@,$(LAST_INSTALL)),$(HOST) doctor)
 
 # The fail2ban jail. Its filter, action and ban log stay while it is installed.
 JAIL = $(FAIL2BAN)/jail.d/netmore.conf $(FAIL2BAN)/jail.d/netmore.local
 
-.PHONY: build test install install-docs install-unprivileged install-fail2ban upgrade uninstall uninstall-fail2ban dist docker clean
+# make install-web enables and (re)starts the frontend; make upgrade sets
+# this empty, so a socket the admin disabled stays disabled.
+WEB_START = $(HOST) web-start
+
+.PHONY: build build-web test install install-docs install-unprivileged install-fail2ban install-web upgrade uninstall uninstall-fail2ban uninstall-web dist docker clean
 
 build:
 	go build $(BUILDFLAGS) -ldflags '$(LDFLAGS)' -o netmore ./cmd/netmore
+
+# The web frontend needs no C: without cgo it runs wherever the build does.
+build-web:
+	CGO_ENABLED=0 go build $(BUILDFLAGS) -ldflags '$(LDFLAGS)' -o netmore-web ./cmd/netmore-web
 
 test:
 	go test ./...
@@ -122,6 +130,23 @@ install-fail2ban:
 	@echo "Now reload fail2ban: sudo fail2ban-client reload"
 	$(DOCTOR)
 
+# The optional web frontend: a read-only view of the event store on
+# 127.0.0.1:9180, started by systemd socket activation as a throwaway user
+# that can read the store and nothing else (contrib/systemd/netmore-web.*).
+# The password is generated into $(SYSCONFDIR)/netmore/web-password. make
+# upgrade keeps it at NetMore's version; make uninstall-web removes it.
+install-web: build-web
+	install -d -m 0755 $(DESTDIR)$(BINDIR)
+	install -m 0755 netmore-web $(DESTDIR)$(BINDIR)/netmore-web
+	$(CONFFILE) install contrib/systemd/netmore-web.sysusers $(SYSUSERSDIR)/netmore-web.conf
+	$(CONFFILE) install contrib/systemd/netmore-web.tmpfiles $(TMPFILESDIR)/netmore-web.conf
+	$(CONFFILE) install contrib/systemd/netmore-web.service $(SYSTEMDDIR)/netmore-web.service
+	$(CONFFILE) install contrib/systemd/netmore-web.socket $(SYSTEMDDIR)/netmore-web.socket
+	$(HOST) reload
+	$(HOST) web-setup
+	$(WEB_START)
+	$(DOCTOR)
+
 # Upgrades to the newest commit of the branch this checkout follows, checks
 # and restarts it, and rolls back a version that does not start. TO=BRANCH
 # follows another branch; TO=COMMIT or TO=TAG installs that version and pins
@@ -131,7 +156,7 @@ upgrade:
 
 # Keeps the configuration, the event store, the ban log, the netmore user,
 # every file you changed, and the fail2ban integration (uninstall-fail2ban).
-uninstall:
+uninstall: uninstall-web
 	$(HOST) stop
 	rm -f $(DESTDIR)$(BINDIR)/netmore $(DESTDIR)$(BINDIR)/netmore-upgrade $(DESTDIR)$(DATADIR)/installed-commit
 	$(CONFFILE) remove contrib/systemd/netmore-upgrade.service $(SYSTEMDDIR)/netmore-upgrade.service
@@ -145,6 +170,18 @@ uninstall:
 	rm -rf $(DESTDIR)$(DOCDIR)/README.md $(DESTDIR)$(DOCDIR)/netmore.example.yaml $(addprefix $(DESTDIR)$(DOCDIR)/,$(DOCS))
 	-rmdir $(DESTDIR)$(UNITDIR)/netmore.service.d $(DESTDIR)$(DOCDIR) 2>/dev/null
 	$(HOST) reload
+
+# Keeps the password and the netmore-readers group; the group's read access
+# to the event store goes (with setfacl, from the acl package).
+uninstall-web:
+	$(HOST) web-stop
+	rm -f $(DESTDIR)$(BINDIR)/netmore-web
+	$(CONFFILE) remove contrib/systemd/netmore-web.socket $(SYSTEMDDIR)/netmore-web.socket
+	$(CONFFILE) remove contrib/systemd/netmore-web.service $(SYSTEMDDIR)/netmore-web.service
+	$(CONFFILE) remove contrib/systemd/netmore-web.tmpfiles $(TMPFILESDIR)/netmore-web.conf
+	$(CONFFILE) remove contrib/systemd/netmore-web.sysusers $(SYSUSERSDIR)/netmore-web.conf
+	$(HOST) reload
+	$(HOST) web-unacl
 
 # Removes the jail, filter and action, but keeps all three while
 # jail.d/netmore.local configures the jail (fail2ban would fail to load it).
@@ -167,4 +204,4 @@ docker:
 	docker build --build-arg VERSION=$(VERSION) -t $(IMAGE):$(VERSION) -t $(IMAGE):latest .
 
 clean:
-	rm -rf netmore dist build
+	rm -rf netmore netmore-web dist build
