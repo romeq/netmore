@@ -744,3 +744,58 @@ func TestConfigFileChecks(t *testing.T) {
 		t.Errorf("%+v", w)
 	}
 }
+
+func TestWebStoreACL(t *testing.T) {
+	granted := []ACLEntry{{Tag: aclUserObj, Perm: 7}, {Tag: aclGroupObj, Perm: 5}, {Tag: aclGroup, Perm: 5, ID: 990}, {Tag: aclMask, Perm: 5}, {Tag: aclOther}}
+	setup := func(t *testing.T, acl []ACLEntry) *fixture {
+		f := newFixture(t)
+		f.cfg.SSH.Enabled, f.cfg.Capture.Enabled = false, false
+		f.env.Systemd = true
+		f.file("/var/lib/netmore/events.jsonl", "{}\n")
+		f.file("/etc/group", "root:x:0:\nnetmore-readers:x:990:\n")
+		f.file("/usr/local/share/netmore/web-installed", "make install-web installed netmore-web\n")
+		f.env.ACL = func(p string) ([]ACLEntry, error) {
+			if p != filepath.Join(f.root, "/var/lib/netmore") {
+				t.Errorf("ACL of %s", p)
+			}
+			return acl, nil
+		}
+		return f
+	}
+
+	expect(t, setup(t, granted).run())
+
+	// No ACL at all: systemd-tmpfiles did not run, or the file system has
+	// no POSIX ACLs.
+	f := setup(t, nil)
+	fs := f.run()
+	expect(t, fs, "web.store-access")
+	if w := find(fs, "web.store-access"); w == nil || !strings.Contains(w.Fix, "systemd-tmpfiles --create netmore-web.conf") || !strings.Contains(w.Fix, "acltype=posixacl") {
+		t.Errorf("%+v", w)
+	}
+
+	// An entry for another group, a mask that removes the grant.
+	expect(t, setup(t, []ACLEntry{{Tag: aclUserObj, Perm: 7}, {Tag: aclGroup, Perm: 5, ID: 991}, {Tag: aclMask, Perm: 5}, {Tag: aclOther}}).run(), "web.store-access")
+	expect(t, setup(t, []ACLEntry{{Tag: aclUserObj, Perm: 7}, {Tag: aclGroup, Perm: 5, ID: 990}, {Tag: aclMask, Perm: 0}, {Tag: aclOther}}).run(), "web.store-access")
+
+	// The group itself is missing.
+	f = setup(t, granted)
+	f.file("/etc/group", "root:x:0:\n")
+	fs = f.run()
+	expect(t, fs, "web.store-access")
+	if w := find(fs, "web.store-access"); w == nil || !strings.Contains(w.Fix, "systemd-sysusers netmore-web.conf") {
+		t.Errorf("%+v", w)
+	}
+
+	// Nothing to check: the frontend is not installed, or not by make
+	// install-web on a systemd host.
+	f = setup(t, nil)
+	os.Remove(filepath.Join(f.root, "/usr/local/share/netmore/web-installed"))
+	expect(t, f.run())
+	f = setup(t, nil)
+	f.env.Systemd = false
+	expect(t, f.run())
+	f = setup(t, nil)
+	f.env.InContainer = true
+	expect(t, f.run(), "env.container")
+}
