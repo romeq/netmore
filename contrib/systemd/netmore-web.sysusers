@@ -1,0 +1,5 @@
+# systemd-sysusers, installed by `make install-web`: members of this group
+# may read NetMore's event store (tmpfiles.d/netmore-web.conf grants it).
+# netmore-web.service runs in it; add an admin to it to read the store
+# without sudo.
+g netmore-readers -

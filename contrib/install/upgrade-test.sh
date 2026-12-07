@@ -73,6 +73,7 @@ show) # NRestarts; a crashing version is restarted again before each look
 	n=\$(cat "$t/nrestarts" 2>/dev/null || echo 0)
 	echo "\$n"
 	if "$root/bin/netmore" crashes; then echo \$((n + 1)) >"$t/nrestarts"; fi ;;
+try-restart) [ ! -e "$t/web-fails" ] ;;
 esac
 EOF
 printf '#!/bin/sh\n' >"$t/stub/journalctl"
@@ -212,6 +213,40 @@ printf '# settings\nTOKEN="x"\n' >"$root/etc/netmore/netmore.env"
 up main
 check "check-config sees netmore.env" [ "$rc" = 0 ]
 check "needs-env: installed" installed_is "$H"
+
+# The web frontend: installed by make install-web only, then reinstalled
+# and restarted with NetMore.
+cat >>Makefile <<'EOF'
+install-web: build
+	echo "install-web $$(git rev-parse HEAD) start=$(WEB_START)" >>$(LOG)
+EOF
+W=$(c ok web-target)
+up
+check "web target: upgrade succeeds" [ "$rc" = 0 ]
+check "no netmore-web: install-web left out" not grep -q '^install-web' "$t/install.log"
+check "no netmore-web: not restarted" not grep -q netmore-web "$t/systemctl.log"
+# A binary that make install-web did not put there.
+touch "$root/bin/netmore-web"
+W=$(c ok web-binary-only)
+up
+check "netmore-web binary alone: upgrade succeeds" [ "$rc" = 0 ]
+check "netmore-web binary alone: install-web left out" not grep -q '^install-web' "$t/install.log"
+check "netmore-web binary alone: not restarted" not grep -q netmore-web "$t/systemctl.log"
+touch "$root/share/web-installed"
+W=$(c ok web-installed)
+up
+check "netmore-web: upgrade succeeds" [ "$rc" = 0 ]
+check "netmore-web: install-web runs, leaving the socket alone" grep -qx "install-web $W start=" "$t/install.log"
+check "netmore-web: netmore restarted" restarted
+check "netmore-web: restarted last" [ "$(tail -n 1 "$t/systemctl.log")" = "try-restart netmore-web.service" ]
+touch "$t/web-fails"
+W=$(c ok web-fails)
+up
+check "a frontend that does not restart does not fail the upgrade" [ "$rc" = 0 ]
+check "web fails: NetMore's new version stays" installed_is "$W"
+check "web fails: reported" out_has "netmore-web did not restart"
+rm -f "$t/web-fails" "$root/bin/netmore-web" "$root/share/web-installed"
+H=$W
 
 # Root writes the state through whatever is at its path.
 chmod 0775 "$root/state"

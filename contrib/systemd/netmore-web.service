@@ -1,0 +1,68 @@
+[Unit]
+Description=NetMore web frontend (read-only view of NetMore's events)
+Documentation=file:/usr/local/share/doc/netmore/README.md
+# Started by netmore-web.socket on the first connection.
+Requires=netmore-web.socket
+After=netmore-web.socket
+
+[Service]
+# Change these in a drop-in (sudo systemctl edit netmore-web): a store.path
+# other than the default (with BindReadOnlyPaths= for its directory), and
+# -session-idle when detection.session_idle is not 90s.
+ExecStart=/usr/local/bin/netmore-web -store /var/lib/netmore/events.jsonl
+# Root reads the password when the service starts and hands it over in a
+# directory only this service can read ($CREDENTIALS_DIRECTORY), where
+# netmore-web looks for it.
+LoadCredential=password:/etc/netmore/web-password
+Restart=on-failure
+RestartSec=5
+
+# A user that exists only while the service runs and owns no files. The
+# netmore-readers group may read the event store, through an ACL that
+# tmpfiles.d/netmore-web.conf sets, whether NetMore runs as root or as the
+# netmore user.
+DynamicUser=yes
+SupplementaryGroups=netmore-readers
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+UMask=0077
+
+# It sees the event store and nothing else of /var, cannot read NetMore's
+# configuration, and has no network: the socket comes from systemd.
+ProtectSystem=strict
+ProtectHome=yes
+TemporaryFileSystem=/var:ro
+BindReadOnlyPaths=/var/lib/netmore
+InaccessiblePaths=-/etc/netmore
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+MemoryMax=256M
+Environment=GOMEMLIMIT=200MiB
+TasksMax=64
+
+[Install]
+# systemctl enable netmore-web enables the socket, which starts it.
+Also=netmore-web.socket

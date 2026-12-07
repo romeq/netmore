@@ -28,6 +28,7 @@ there are no maintained release branches.
 | pcap files given to `netmore analyze` | whoever produced the capture | parsed without libpcap, fuzzed |
 | `fail2ban-client -d` output, other programs' config files | the host's admin | parsed defensively; the doctor never changes them |
 | Reverse DNS answers | the owner of the scanner's address space | validated by Go's resolver, time-limited |
+| Requests to the web frontend (`netmore-web`) | anyone who can reach its port | nothing is read before the password checks out; only `GET`; paths and filters checked against fixed forms (see [Web frontend](#web-frontend)) |
 | Notifier endpoints' responses and redirects | the service, or anyone on the path for `http://` targets | redirects to other hosts refused |
 | `/etc/netmore/netmore.yaml`, `netmore.env` | root | trusted: they name commands that run as root |
 | The git checkout and the branch it follows | the checkout's owner and whoever can push to the branch | trusted: root builds and installs it on upgrade (see [Upgrades](#upgrades)) |
@@ -304,17 +305,82 @@ every variable in `netmore.env`. Use only programs you trust there.
 - `netmore doctor` only reads. It names the file or service responsible for each finding
   and how to fix it, and never edits another program's configuration.
 
+## Web frontend
+
+`netmore-web` ([`docker-compose.frontend.yml`](docker-compose.frontend.yml)) shows the
+event store in a browser. The store quotes scanners and SSH clients, so every page is
+built from text an attacker chose; and the frontend is a service on the host NetMore
+watches, so scanners find it too.
+
+**Reaching it.**
+
+- Every request needs the password (HTTP basic auth, any user name): pages, the
+  stylesheet, error pages. It must have at least 16 characters, or `netmore-web` does not
+  start, and is compared as a SHA-256 hash in constant time.
+- Failed logins draw from a bucket of 10 that refills one every 6 seconds. While it is
+  empty every login is refused with 429, the right one too, so a guesser cannot tell from
+  the answers which guess was right. Whoever can reach the port can keep you out that way
+  while guessing, which is one more reason to keep it private.
+- Compose publishes it on the host's `127.0.0.1` only. Docker Engine before 28.0.0 lets
+  hosts on the same L2 segment reach ports published to localhost, and 28.2.0 to 28.3.2
+  does after a firewalld reload (CVE-2025-54388); use 28.3.3 or later. The password still
+  applies.
+- It speaks plain HTTP. Through an SSH tunnel or a TLS reverse proxy the password is
+  encrypted on the way; on a public address it is not. Ports Docker publishes also bypass
+  UFW and firewalld, so `NETMORE_WEB_ADDR=0.0.0.0:9180` would put it on the internet
+  whatever the host firewall says.
+- Only `GET` and `HEAD` are answered (405 otherwise), so nothing can be changed through
+  it. Paths and filters are checked against fixed forms and never echoed back.
+- Header, read and write timeouts (5, 10 and 60 seconds), at most 16 KiB of headers, and
+  at most two requests reading the store at a time.
+
+**Stored text.**
+
+- Pages are rendered on the server by Go's `html/template`, which escapes each value for
+  where it lands (text, attribute, URL). The package never uses the types that turn that
+  escaping off; a test checks.
+- Pages carry no JavaScript, inline styles or event handlers, and are served under
+  `Content-Security-Policy: default-src 'none'; style-src 'self'; base-uri 'none';
+  form-action 'none'; frame-ancestors 'none'`. If escaping ever failed, the browser would
+  still run no script, load nothing from elsewhere and submit no form. Filters are plain
+  links.
+- Control characters and bidirectional overrides are replaced with `?` across the whole
+  page, as in the terminal.
+- Links are made only from stored sources that parse as addresses and from event IDs of
+  NetMore's own form, and never leave the site.
+- `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy:
+  no-referrer`, `Cross-Origin-Opener-Policy` and `Cross-Origin-Resource-Policy:
+  same-origin`, and `Cache-Control: no-store`, since pages show who logged in from where.
+- Tests put hostile text into every field a page shows and check that the pages hold only
+  the elements and attributes the templates use, links that stay on the site, and no
+  control characters; and that breaking the escaping, the cleaning, the headers or the
+  password check fails them.
+
+**The container.**
+
+- A static Go binary that uses only the standard library and NetMore's event packages,
+  in an image that holds nothing else: no shell, libraries or package manager. It is not
+  position-independent, since that would need the dynamic loader, and links no C code.
+- It runs as UID 65532 in group 0, which gives it read access to the store the netmore
+  container writes as root, and nothing more: no capabilities, `no-new-privileges`, a
+  read-only root file system and data volume, a bridge network instead of the host's,
+  256 MB of memory, 64 processes and one CPU. It makes no outbound connections, though
+  nothing in the container stops a compromised process from making them.
+- It gets `netmore-web.env`, which holds its password only; `netmore.env`, with notifier
+  and CrowdSec tokens, stays with the netmore container.
+
 ## Build and CI
 
-- Binaries are position-independent (`-buildmode=pie`), so ASLR also moves NetMore's own
-  code. They are built with `-trimpath` and stripped.
+- NetMore's binary is position-independent (`-buildmode=pie`), so ASLR also moves its own
+  code; `netmore-web` is static (see [Web frontend](#web-frontend)). Both are built with
+  `-trimpath` and stripped.
 - NetMore has three direct Go dependencies; adding one needs a maintainer's approval.
 - CI (`.github/workflows/ci.yml`) has `contents: read` permission only, pins every action
   to a commit, and checks out without persisted credentials. It runs `go vet`,
   `go test -race`, gofmt, shellcheck, govulncheck, each fuzz target for 30 seconds, the
-  install and upgrade script tests, the Docker build, and an end-to-end install and
-  upgrade on systemd. That run also checks that the running service cannot read
-  `/etc/shadow` and that the upgrade state directory belongs to root alone.
+  install and upgrade script tests, the Docker builds of both images, and an end-to-end
+  install and upgrade on systemd. That run also checks that the running service cannot
+  read `/etc/shadow` and that the upgrade state directory belongs to root alone.
 
 ## What NetMore does not protect against
 
@@ -353,3 +419,5 @@ every variable in `netmore.env`. Use only programs you trust there.
 5. Prefer `ssh.source: journald` on hosts with untrusted local users.
 6. Run `sudo netmore doctor` after changing the configuration or the software around
    NetMore.
+7. If you run the web frontend, keep it on `127.0.0.1` and reach it through an SSH tunnel
+   or a TLS reverse proxy, with a generated password in `netmore-web.env` (mode 0600).

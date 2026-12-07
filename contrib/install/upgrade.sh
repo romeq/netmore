@@ -99,6 +99,9 @@ done
 config=$sysconfdir/netmore/netmore.yaml
 envfile=$sysconfdir/netmore/netmore.env
 installed_file=$datadir/installed-commit
+# Written by make install-web alone: a netmore-web binary in $bindir does
+# not mean the frontend was installed, and upgrades never install it.
+web_mark=$datadir/web-installed
 
 [ -w "$bindir" ] || die "cannot write to $bindir: run it with sudo"
 
@@ -264,13 +267,24 @@ targets() {
 	if [ -e "$sysconfdir/systemd/system/netmore.service.d/unprivileged.conf" ]; then
 		has_target install-unprivileged && t="$t install-unprivileged"
 	fi
+	if [ -e "$web_mark" ]; then
+		has_target install-web && t="$t install-web"
+	fi
 	echo "$t"
 }
 # Installs the checked-out version; DOCTOR= skips the install's own doctor
-# run, which already happened.
+# run, which already happened, and WEB_START= leaves the frontend's socket
+# as the admin left it (restart_web restarts a running frontend).
 install_checkout() {
 	# shellcheck disable=SC2046
-	mk $(targets) DOCTOR= && mkdir -p "$datadir" && g rev-parse HEAD >"$installed_file"
+	mk $(targets) DOCTOR= WEB_START= && mkdir -p "$datadir" && g rev-parse HEAD >"$installed_file"
+}
+# A running frontend switches to the version just installed. It only shows
+# the events, so a frontend that fails is reported, not rolled back.
+restart_web() {
+	[ -e "$web_mark" ] && systemd || return 0
+	systemctl try-restart netmore-web.service ||
+		say "netmore-web did not restart: see journalctl -u netmore-web"
 }
 
 record() {
@@ -295,6 +309,7 @@ rollback() {
 		if [ -n "$active" ] && ! systemctl restart netmore; then
 			say "the previous version does not start either: see journalctl -u netmore"
 		fi
+		restart_web
 	else
 		say "reinstalling $(short "$old") failed too: run sudo make install in $checkout"
 	fi
@@ -364,6 +379,7 @@ elif systemd; then
 else
 	say "restart NetMore to run the new version"
 fi
+restart_web
 
 rm -f "$state"
 [ -z "$legacy" ] || rm -f "$legacy/upgrade.state" "$legacy/upgrade.lock" 2>/dev/null || true

@@ -1,0 +1,14 @@
+# Installed by `make install-web`: the netmore-readers group (netmore-web)
+# may read NetMore's event store, whoever owns it (root, or the netmore user
+# after make install-unprivileged). This is how systemd itself lets the adm
+# group read the journal.
+#
+# The default ACL gives files created later the same read access, as far as
+# the mode they are created with allows: events.jsonl (0640) and logrotate's
+# copies, but nothing NetMore keeps private (0600). The second line covers
+# the files that were there before.
+#
+# It needs a file system with POSIX ACLs (ext4, xfs and btrfs have them; ZFS
+# needs acltype=posixacl); `netmore doctor` checks.
+a+ /var/lib/netmore - - - - d:group:netmore-readers:r--,group:netmore-readers:r-x
+a+ /var/lib/netmore/events.jsonl* - - - - group:netmore-readers:r--

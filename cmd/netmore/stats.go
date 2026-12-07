@@ -11,8 +11,6 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/romeq/netmore/internal/config"
 	"github.com/romeq/netmore/internal/event"
@@ -136,15 +134,15 @@ func cmdStats(args []string) error {
 	fmt.Fprintf(w, "%s -> %s\n\n", first.Local().Format("2006-01-02 15:04"), last.Local().Format("2006-01-02 15:04"))
 	fmt.Fprintln(w, "EVENT KIND\tCOUNT")
 	for _, k := range kinds.top(len(kinds)) {
-		fmt.Fprintf(w, "%s\t%d\n", termSafe(k), kinds[k])
+		fmt.Fprintf(w, "%s\t%d\n", event.SafeText(k), kinds[k])
 	}
 	fmt.Fprintf(w, "\nTOP SOURCES\tEVENTS\tKINDS\n")
 	for _, s := range sources.top(*top) {
 		var ks []string
 		for _, k := range sourceKinds[s].top(4) {
-			ks = append(ks, fmt.Sprintf("%s×%d", termSafe(k), sourceKinds[s][k]))
+			ks = append(ks, fmt.Sprintf("%s×%d", event.SafeText(k), sourceKinds[s][k]))
 		}
-		fmt.Fprintf(w, "%s\t%d\t%s\n", termSafe(s), sources[s], strings.Join(ks, " "))
+		fmt.Fprintf(w, "%s\t%d\t%s\n", event.SafeText(s), sources[s], strings.Join(ks, " "))
 	}
 	section := func(title string, c counter) {
 		if len(c) == 0 {
@@ -152,7 +150,7 @@ func cmdStats(args []string) error {
 		}
 		fmt.Fprintf(w, "\n%s\tCOUNT\n", title)
 		for _, k := range c.top(*top) {
-			fmt.Fprintf(w, "%s\t%d\n", termSafe(k), c[k])
+			fmt.Fprintf(w, "%s\t%d\n", event.SafeText(k), c[k])
 		}
 	}
 	users := usersTried(timeline)
@@ -175,7 +173,7 @@ func cmdStats(args []string) error {
 			if e.SSH != nil {
 				user = e.SSH.Entry.User + " (" + e.SSH.Entry.Method + ")"
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", e.Time.Local().Format("2006-01-02 15:04:05"), termSafe(user), termSafe(e.Source), e.Severity)
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", e.Time.Local().Format("2006-01-02 15:04:05"), event.SafeText(user), event.SafeText(e.Source), e.Severity)
 		}
 	}
 	fmt.Fprintf(w, "\nBans issued: %d\n", bans)
@@ -219,35 +217,15 @@ func cmdShow(args []string) error {
 		matches = matches[len(matches)-1:]
 	}
 	for _, e := range matches {
-		fmt.Printf("== %s [%s] %s\n%s\n", e.Time.Local().Format("2006-01-02 15:04:05"), e.Severity, termSafe(e.Title), termSafe(e.Summary))
+		fmt.Printf("== %s [%s] %s\n%s\n", e.Time.Local().Format("2006-01-02 15:04:05"), e.Severity, event.SafeText(e.Title), event.SafeText(e.Summary))
 		if len(e.Actions) > 0 {
-			fmt.Printf("Actions: %s\n", termSafe(strings.Join(e.Actions, "; ")))
+			fmt.Printf("Actions: %s\n", event.SafeText(strings.Join(e.Actions, "; ")))
 		}
 		if e.Details != "" {
-			fmt.Printf("\n%s\n", termSafe(e.Details))
+			fmt.Printf("\n%s\n", event.SafeText(e.Details))
 		}
 	}
 	return nil
-}
-
-// termSafe replaces control characters other than newline and tab,
-// bidirectional overrides and invalid UTF-8 before stored text reaches the
-// terminal. The store quotes what clients sent; stores from before NetMore
-// cleaned that text, or edited by whoever can write the store, could
-// otherwise carry escape sequences.
-func termSafe(s string) string {
-	bad := func(r rune) bool {
-		return r != '\n' && r != '\t' && unicode.IsControl(r) || r >= 0x202a && r <= 0x202e || r >= 0x2066 && r <= 0x2069
-	}
-	if utf8.ValidString(s) && !strings.ContainsFunc(s, bad) {
-		return s
-	}
-	return strings.Map(func(r rune) rune {
-		if bad(r) {
-			return '?'
-		}
-		return r
-	}, strings.ToValidUTF8(s, "?"))
 }
 
 const sampleReport = `Nmap scan report for 203.0.113.10

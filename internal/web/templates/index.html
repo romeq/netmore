@@ -1,0 +1,61 @@
+{{define "content" -}}
+<div class="page-head">
+<div>
+<h1>Events</h1>
+<p class="sub">{{if .Hosts}}On {{.Hosts}}, {{end}}{{.WindowPhrase}}</p>
+</div>
+<nav class="seg" aria-label="Time window">{{range .Windows}}<a href="{{.URL}}"{{if .Active}} aria-current="true"{{end}}>{{.Label}}</a>{{end}}</nav>
+</div>
+{{if .NoStore -}}
+<section class="empty">
+<h2>No events yet</h2>
+<p>NetMore writes every scan, SSH login and ban to <code>{{.Store}}</code>. This page fills in as soon as the first one arrives.</p>
+</section>
+{{- else -}}
+<section class="tiles" aria-label="Overview">
+{{range .Tiles}}<a class="tile{{if .Active}} active{{end}}" href="{{.URL}}"><span class="tile-label">{{.Label}}</span><span class="tile-value">{{.Value}}</span><span class="tile-note{{if .Severity}} note-{{.Severity}}{{end}}">{{.Note}}</span></a>
+{{end -}}
+</section>
+{{with .Chart -}}
+<section class="panel chart" aria-label="Activity">
+<div class="panel-head"><h2>Activity</h2><span class="legend"><span class="key key-high">High or critical</span><span class="key key-medium">Medium</span><span class="key key-low">Low or info</span></span></div>
+<svg class="bars" viewBox="0 0 1000 100" preserveAspectRatio="none" role="img" aria-label="{{.Label}}">
+{{range .Bars}}<g><title>{{.Title}}</title><rect class="hit" x="{{.X}}" y="0" width="{{.W}}" height="100"></rect>{{range .Segs}}<rect class="bar-{{.Class}}" x="{{.X}}" y="{{.Y}}" width="{{.W}}" height="{{.H}}"></rect>{{end}}</g>
+{{end -}}
+</svg>
+<div class="axis"><span>{{.From}}</span><span>{{.To}}</span></div>
+</section>
+{{- end}}
+<div class="filters">
+<nav class="chips" aria-label="Event kind">{{range .Kinds}}<a class="chip" href="{{.URL}}"{{if .Active}} aria-current="true"{{end}}>{{.Label}} <span class="n">{{.N}}</span></a>{{end}}</nav>
+<nav class="seg seg-sm" aria-label="Minimum severity">{{range .Severities}}<a href="{{.URL}}"{{if .Active}} aria-current="true"{{end}}>{{.Label}}</a>{{end}}</nav>
+</div>
+<div class="layout">
+<section class="main-col" aria-label="Events">
+<div class="panel-head"><h2>{{.ListTitle}}</h2><span class="muted">{{if lt .Shown .Total}}newest {{.Shown}} of {{.Total}}{{else}}{{.Total}}{{end}}</span>{{if .Filtered}}<a class="clear" href="{{.ClearURL}}">Clear filters</a>{{end}}</div>
+{{if .Total -}}
+{{template "events" .List}}
+{{- else -}}
+<div class="empty small">
+<h3>Nothing {{.WindowPhrase}}{{if .Filtered}} that matches these filters{{end}}</h3>
+{{if .Wider}}<p>Look further back: {{range $i, $o := .Wider}}{{if $i}} · {{end}}<a href="{{$o.URL}}">{{$o.Label}}</a>{{end}}</p>{{end}}
+{{if .Filtered}}<p><a href="{{.ClearURL}}">Clear filters</a></p>{{end}}
+</div>
+{{- end}}
+</section>
+<aside class="side-col" aria-label="Top sources">
+<div class="panel">
+<h2>Top sources</h2>
+{{if .Sources -}}
+<ol class="sources">
+{{range .Sources}}<li><div class="src-line">{{if .SourceLink}}<a class="addr" href="{{.SourceLink}}">{{.Source}}</a>{{else}}<span class="addr">{{.Source}}</span>{{end}}<span class="n">{{.N}}</span></div><div class="src-meta">{{if .Where}}{{.Where}} · {{end}}{{.Kinds}} · <time datetime="{{.Last.ISO}}" title="{{.Last.Full}}">{{.Last.Rel}}</time></div></li>
+{{end -}}
+</ol>
+{{- else -}}
+<p class="muted">No sources {{.WindowPhrase}}.</p>
+{{- end}}
+</div>
+</aside>
+</div>
+{{- end}}
+{{- end}}

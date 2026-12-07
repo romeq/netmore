@@ -1,0 +1,22 @@
+[Unit]
+Description=NetMore web frontend socket (read-only view of NetMore's events)
+Documentation=file:/usr/local/share/doc/netmore/README.md
+
+[Socket]
+# systemd listens and hands the socket to netmore-web.service on the first
+# connection, so the service itself has no network access at all.
+#
+# Loopback only: reach it through an SSH tunnel or a TLS reverse proxy. To
+# serve on a VPN address as well, `sudo systemctl edit netmore-web.socket`:
+#   [Socket]
+#   ListenStream=
+#   ListenStream=100.64.0.7:9180
+#   IPAddressAllow=100.64.0.0/10
+# Never a public address: the password would cross the network in the clear.
+ListenStream=127.0.0.1:9180
+# Whatever ListenStream= says, only these clients get through.
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,59 @@
+{{define "content" -}}
+{{with .Latest -}}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Events</a>{{if .SourceLink}}<span class="sep" aria-hidden="true">/</span><a href="{{.SourceLink}}">{{.Source}}</a>{{end}}<span class="sep" aria-hidden="true">/</span><span>{{.Kind}}</span></nav>
+<article class="record">
+<header class="record-head sev-{{.Severity}}">
+<p class="badges"><span class="sev">{{.Severity}}</span><span class="badge">{{.Kind}}</span></p>
+<h1>{{.Title}}</h1>
+<p class="meta"><time datetime="{{.When.ISO}}">{{.When.Full}}</time> · {{.When.Rel}}{{if .Host}} · on {{.Host}}{{end}}</p>
+</header>
+<div class="layout">
+<div class="main-col">
+{{if .Summary}}<section class="panel"><h2>Summary</h2><pre class="text">{{.Summary}}</pre></section>{{end}}
+{{if .Details}}<section class="panel"><h2>{{.DetailsLabel}}</h2><pre class="code">{{.Details}}</pre></section>{{end}}
+{{if not (or .Summary .Details)}}<section class="panel"><p class="muted">This event stores no further text.</p></section>{{end}}
+</div>
+<aside class="side-col">
+{{if .Source -}}
+<section class="panel">
+<h2>Source</h2>
+<p class="addr-big">{{if .SourceLink}}<a href="{{.SourceLink}}">{{.Source}}</a>{{else}}{{.Source}}{{end}}</p>
+{{if .Origin}}{{template "facts" .Origin}}{{end}}
+{{if .SourceLink}}<p class="more"><a href="{{.SourceLink}}">Everything from this address</a></p>{{end}}
+</section>
+{{- end}}
+{{with .Ban -}}
+<section class="panel">
+<h2>Ban</h2>
+<p class="ban ban-{{.Class}}">{{.State}}</p>
+{{if .Reason}}<p class="muted">{{.Reason}}</p>{{end}}
+{{if .Backends}}<ul class="plain">{{range .Backends}}<li>{{.}}</li>{{end}}</ul>{{end}}
+</section>
+{{- end}}
+{{if .Scan -}}
+<section class="panel">
+<h2>Scan</h2>
+{{template "facts" .Scan}}
+{{if .Techniques}}<h3>Techniques</h3><ul class="tags">{{range .Techniques}}<li>{{.}}</li>{{end}}</ul>{{end}}
+{{if .Exposed}}<h3>Open ports it saw</h3><ul class="plain mono">{{range .Exposed}}<li>{{.}}</li>{{end}}</ul>{{end}}
+</section>
+{{- end}}
+{{if .SSH}}<section class="panel"><h2>SSH</h2>{{template "facts" .SSH}}</section>{{end}}
+{{if .Actions}}<section class="panel"><h2>Actions taken</h2><ul class="plain">{{range .Actions}}<li>{{.}}</li>{{end}}</ul></section>{{end}}
+</aside>
+</div>
+</article>
+{{- end}}
+{{if .Earlier -}}
+<section class="earlier">
+<h2>Earlier records with this ID</h2>
+{{range .Earlier}}<details class="panel">
+<summary><span class="sev sev-{{.Severity}}">{{.Severity}}</span> {{.Kind}} · <time datetime="{{.When.ISO}}">{{.When.Full}}</time></summary>
+<p class="record-title">{{.Title}}</p>
+{{if .Summary}}<pre class="text">{{.Summary}}</pre>{{end}}
+{{if .Details}}<pre class="code">{{.Details}}</pre>{{end}}
+</details>
+{{end -}}
+</section>
+{{- end}}
+{{- end}}

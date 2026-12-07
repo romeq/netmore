@@ -97,3 +97,10 @@ jobs:
           persist-credentials: false
       - run: docker build --build-arg VERSION="$GITHUB_SHA" -t netmore:ci .
       - run: docker run --rm netmore:ci version
+      - run: docker build --target web --build-arg VERSION="$GITHUB_SHA" -t netmore-web:ci .
+      - run: docker run --rm netmore-web:ci -version
+      - name: Compose files
+        run: |
+          echo "NETMORE_WEB_PASSWORD=$(openssl rand -base64 24)" > netmore-web.env
+          docker compose -f compose.yaml config -q
+          docker compose -f compose.yaml -f docker-compose.frontend.yml config -q
