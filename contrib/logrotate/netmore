@@ -1,6 +1,7 @@
 # NetMore keeps both files open in append mode, so copytruncate is safe and
-# no reload is needed. `netmore stats` and `netmore show` read only the
-# current events.jsonl.
+# no reload is needed. `netmore stats`, `netmore show` and netmore-web read
+# events.jsonl and the latest rotated copy, events.jsonl.1 (delaycompress
+# leaves it uncompressed); older, compressed copies are not read.
 /var/lib/netmore/events.jsonl {
 	monthly
 	maxsize 100M

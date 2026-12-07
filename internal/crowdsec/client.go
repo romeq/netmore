@@ -29,7 +29,8 @@ import (
 
 type Config struct {
 	Enabled bool `yaml:"enabled"`
-	// URL of the LAPI; default http://127.0.0.1:8080.
+	// URL of the LAPI; default the credentials file's url, else
+	// http://127.0.0.1:8080.
 	URL string `yaml:"url"`
 	// Credentials is a file written by
 	// `cscli machines add netmore --auto -f FILE` (keys url, login,

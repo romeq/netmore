@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/romeq/netmore/internal/crowdsec"
 )
 
 func TestLoadOverlaysDefaultsAndExpandsEnv(t *testing.T) {
@@ -308,5 +310,36 @@ func TestLoadCompact(t *testing.T) {
 	}
 	if got := c.Notify.Targets[1].Compact; got == nil || *got {
 		t.Errorf("second target compact = %v, want false", got)
+	}
+}
+
+// The LAPI address comes from crowdsec.url, else from the credentials file
+// `cscli machines add` wrote, else the default.
+func TestCrowdSecURL(t *testing.T) {
+	dir := t.TempDir()
+	cred := filepath.Join(dir, "crowdsec.yaml")
+	if err := os.WriteFile(cred, []byte("url: http://192.0.2.10:8080/\nlogin: netmore\npassword: secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ conf, want string }{
+		{"crowdsec:\n  enabled: true\n  credentials: " + cred + "\n", "http://192.0.2.10:8080"},
+		{"crowdsec:\n  enabled: true\n  credentials: " + cred + "\n  url: https://lapi.example.org:8443\n", "https://lapi.example.org:8443"},
+		{"crowdsec:\n  enabled: true\n  login: netmore\n  password: secret\n", "http://127.0.0.1:8080"},
+	} {
+		path := filepath.Join(dir, "netmore.yaml")
+		if err := os.WriteFile(path, []byte(tc.conf), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := Load(path, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cs, err := crowdsec.New(c.CrowdSec, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cs.URL() != tc.want {
+			t.Errorf("%q: LAPI %s, want %s", tc.conf, cs.URL(), tc.want)
+		}
 	}
 }
