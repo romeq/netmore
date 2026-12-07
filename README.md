@@ -65,21 +65,9 @@ compiler and libpcap headers (`apt install build-essential libpcap-dev`).
 
 ```bash
 sudo git clone https://github.com/romeq/netmore /srv/netmore && cd /srv/netmore
-```
-
-```bash
 sudo make install
-```
-
-```bash
 sudoedit /etc/netmore/netmore.yaml
-```
-
-```bash
 sudo netmore check-config && sudo netmore test-notify
-```
-
-```bash
 sudo systemctl enable --now netmore
 ```
 

@@ -37,8 +37,12 @@ func (c *Command) Name() string { return "ban command " + c.argv[0] }
 func (c *Command) Close() {}
 
 // Timed reports whether the command is told the ban duration.
-func (c *Command) Timed() bool {
-	for _, a := range c.argv {
+func (c *Command) Timed() bool { return UsesDuration(c.argv) }
+
+// UsesDuration reports whether a ban.command passes the ban duration to the
+// program ({duration} or {seconds}).
+func UsesDuration(argv []string) bool {
+	for _, a := range argv {
 		if strings.Contains(a, "{duration}") || strings.Contains(a, "{seconds}") {
 			return true
 		}
