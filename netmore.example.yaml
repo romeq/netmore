@@ -222,10 +222,6 @@ crowdsec:
   # ignore them; CrowdSec applies them to its logs, not to API decisions).
   whitelists: /etc/crowdsec/parsers/s02-enrich
 
-# Checks for software and settings that stop NetMore from working (the
-# `netmore doctor` command) at startup and every interval. Problems are
-# logged; new ones are also notified (kind setup_warning), at most once a
-# week each.
 followup:
   # Watch every address that scans the host and record what it does next:
   # SSH attempts, connections to other ports, blocked attempts, new scans.
@@ -251,6 +247,10 @@ followup:
     reverse_dns: []   # extra domain suffixes, e.g. [scan.example.org]
     asn: []           # extra AS numbers (needs origin.geoip_asn_db)
 
+# Checks for software and settings that stop NetMore from working (the
+# `netmore doctor` command) at startup and every interval. Problems are
+# logged; new ones are also notified (kind setup_warning), at most once a
+# week each.
 doctor:
   enabled: true
   interval: 1h
