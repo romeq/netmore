@@ -210,7 +210,7 @@ crowdsec:
   #   sudo cscli machines add netmore --auto -f /etc/netmore/crowdsec.yaml
   # (do not reuse the agent's local_api_credentials.yaml).
   credentials: /etc/netmore/crowdsec.yaml
-  url: http://127.0.0.1:8080        # overrides the file's url
+  # url: http://127.0.0.1:8080      # default: the file's url, else this
   # login: netmore                  # instead of a credentials file
   # password: ${CROWDSEC_PASSWORD}
   # ca_file: /etc/crowdsec/tls/ca.crt
